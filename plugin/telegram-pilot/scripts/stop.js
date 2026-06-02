@@ -11,9 +11,12 @@
  *    alive (the daemon suppresses the resulting "(idle)" ack).
  *  - /done (stop) -> emit nothing and exit 0, letting Claude stop normally.
  *
+ * Remote control is OFF by default: while off we emit nothing and exit, so the
+ * session stops normally and the loop never engages on its own.
+ *
  * If the daemon is unreachable we allow the stop so the session never hangs.
  */
-const { post, readStdin } = require('./lib');
+const { post, readStdin, isEngaged } = require('./lib');
 
 const HEARTBEAT =
   '[telegram-pilot] No new instruction has arrived yet. Do NOT use any tools ' +
@@ -31,13 +34,15 @@ function continueWith(instruction) {
 }
 
 (async () => {
+  // Off by default: don't engage the remote-control loop. Claude stops normally.
+  if (!isEngaged()) process.exit(0);
+
   const payload = await readStdin();
   let result;
   try {
     result = await post('/turn-ended', payload, 595000);
-  } catch (e) {
-    // Daemon down: don't trap the session - allow it to stop.
-    process.stdout.write(JSON.stringify({ systemMessage: `telegram-pilot: ${e.message}; stopping.` }));
+  } catch (_) {
+    // Daemon down: don't trap the session - allow it to stop, silently.
     process.exit(0);
   }
 

@@ -1,6 +1,27 @@
 const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const PORT = process.env.PILOT_PORT || 8787;
+
+// Shared on/off state. The daemon writes this file when remote control is
+// started or stopped; the hooks read it to decide whether to engage at all.
+// Anchored in the home dir (not tmpdir, which differs between sandboxed
+// processes) so the daemon and the hooks always agree. Override with
+// PILOT_STATE_FILE if you run the daemon under a different user/home.
+const STATE_FILE = process.env.PILOT_STATE_FILE ||
+  path.join(os.homedir(), '.claude', 'telegram-pilot-state.json');
+
+// Is remote control currently on? Defaults to false (off) when the state file
+// is missing or unreadable, so the hooks stay dormant until you start control.
+function isEngaged() {
+  try {
+    return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')).engaged === true;
+  } catch (_) {
+    return false;
+  }
+}
 
 // POST JSON to the local pilot daemon. Resolves with the parsed JSON response,
 // or rejects on network/timeout error. timeoutMs must exceed the daemon's
@@ -42,4 +63,4 @@ function readStdin() {
   });
 }
 
-module.exports = { post, readStdin, PORT };
+module.exports = { post, readStdin, isEngaged, PORT, STATE_FILE };
