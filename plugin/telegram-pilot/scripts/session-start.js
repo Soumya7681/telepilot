@@ -1,0 +1,16 @@
+#!/usr/bin/env node
+/**
+ * SessionStart hook - tells the daemon a piloted session is live so it can
+ * notify you on Telegram. Best-effort: never blocks or fails the session.
+ */
+const { post, readStdin } = require('./lib');
+
+(async () => {
+  const payload = await readStdin();
+  try {
+    await post('/session-start', payload, 5000);
+  } catch (_) {
+    // Daemon not running yet - that's fine, just continue.
+  }
+  process.exit(0);
+})();

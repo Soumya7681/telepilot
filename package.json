@@ -1,0 +1,13 @@
+{
+  "name": "claude-pilot",
+  "version": "1.0.0",
+  "description": "Drive a live Claude Code session from Telegram via lifecycle hooks (bridge daemon + plugin)",
+  "main": "daemon/index.js",
+  "scripts": {
+    "start": "node daemon/index.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "node-telegram-bot-api": "^0.66.0"
+  }
+}
