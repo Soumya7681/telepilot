@@ -21,4 +21,9 @@ const pollMs = Number(process.env.PILOT_POLL_MS) || 570000;
 // Relay every tool the agent runs to Telegram (noisy). Off by default.
 const relayTools = (process.env.PILOT_RELAY_TOOLS || 'false').toLowerCase() === 'true';
 
-module.exports = { token, allowedUserId, port, pollMs, relayTools };
+// How long a /permission request parks waiting for you to tap Approve/Deny, in
+// ms. Must stay below the PreToolUse hook timeout (600s) so the daemon answers
+// first. On timeout the request is denied.
+const permPollMs = Number(process.env.PILOT_PERM_POLL_MS) || 595000;
+
+module.exports = { token, allowedUserId, port, pollMs, relayTools, permPollMs };

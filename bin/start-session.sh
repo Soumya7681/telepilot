@@ -12,7 +12,6 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-PLUGIN_DIR="$HERE/../plugin/telegram-pilot"
 WORKDIR="${1:-$PWD}"
 
 # Keep the daemon and hooks on the same port (default 8787). Override by
@@ -25,12 +24,11 @@ BOOTSTRAP="You are being operated remotely via the telegram-pilot plugin. Reply 
 
 echo "▶ Piloted Claude"
 echo "  working dir : $WORKDIR"
-echo "  plugin dir  : $PLUGIN_DIR"
 echo "  pilot port  : $PILOT_PORT"
 echo
 
+# The telegram-pilot plugin is installed (user scope), so no --plugin-dir is
+# needed. We intentionally do NOT pass --dangerously-skip-permissions: the
+# PreToolUse hook routes every permission request to Telegram for approval.
 cd "$WORKDIR"
-exec claude \
-  --plugin-dir "$PLUGIN_DIR" \
-  --dangerously-skip-permissions \
-  "$BOOTSTRAP"
+exec claude "$BOOTSTRAP"

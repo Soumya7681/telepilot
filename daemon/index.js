@@ -64,6 +64,57 @@ bot.on('message', (msg) => {
   send('📨 Queued. Claude will pick it up at its next turn.');
 });
 
+// ---------- Permission prompts (PreToolUse hook) ----------
+function summarizeInput(tool, input) {
+  try {
+    if (tool === 'Bash' && input && typeof input.command === 'string') return input.command;
+    if (input && typeof input.file_path === 'string') {
+      return input.file_path + (input.command ? `\n${input.command}` : '');
+    }
+    const s = JSON.stringify(input);
+    if (!s || s === '{}') return '(no input)';
+    return s.length > 600 ? s.slice(0, 600) + ' ...(truncated)' : s;
+  } catch (_) {
+    return '(uninspectable input)';
+  }
+}
+
+function sendPermissionPrompt(id, body) {
+  const tool = body.tool_name || 'unknown';
+  const text =
+    `🔐 Permission request\nTool: ${tool}\n\n${summarizeInput(tool, body.tool_input)}\n\nAllow this?`;
+  bot.sendMessage(chatId, text, {
+    reply_markup: {
+      inline_keyboard: [[
+        { text: '✅ Approve', callback_data: `perm:allow:${id}` },
+        { text: '❌ Deny', callback_data: `perm:deny:${id}` }
+      ]]
+    }
+  }).catch((e) => console.error('[telegram] perm prompt failed:', e.message));
+}
+
+bot.on('callback_query', (q) => {
+  const userId = q.from && q.from.id;
+  if (userId !== config.allowedUserId) {
+    return void bot.answerCallbackQuery(q.id, { text: '⛔ Unauthorized' }).catch(() => {});
+  }
+  const m = /^perm:(allow|deny):(\d+)$/.exec(q.data || '');
+  if (!m) return void bot.answerCallbackQuery(q.id).catch(() => {});
+
+  const decision = m[1];
+  const id = Number(m[2]);
+  const resolved = pilot.resolvePermission(id, decision);
+  const label = decision === 'allow' ? '✅ Approved' : '❌ Denied';
+  bot.answerCallbackQuery(q.id, { text: resolved ? label : '⚠️ Request expired' }).catch(() => {});
+
+  if (q.message) {
+    bot.editMessageText(`${q.message.text}\n\n${resolved ? label : '⚠️ Expired (no longer waiting)'}`, {
+      chat_id: q.message.chat.id,
+      message_id: q.message.message_id
+    }).catch(() => {});
+  }
+});
+
 bot.on('polling_error', (err) => console.error('[polling_error]', err.message));
 
 // ---------- HTTP side (the plugin hooks call these) ----------
@@ -91,6 +142,13 @@ const server = http.createServer(async (req, res) => {
     console.log(`[pilot] session started: ${body.session_id} (${body.cwd})`);
     send(`🟢 Claude session is live (${body.cwd || 'unknown dir'}).\nSend an instruction to begin.`);
     return reply(res, { ok: true });
+  }
+
+  if (req.method === 'POST' && req.url === '/permission') {
+    const { id, promise } = pilot.createPermission(config.permPollMs);
+    sendPermissionPrompt(id, body);
+    const decision = await promise; // { decision: 'allow'|'deny', reason }
+    return reply(res, decision);
   }
 
   if (req.method === 'POST' && req.url === '/tool') {

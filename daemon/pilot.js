@@ -13,6 +13,8 @@ class Pilot {
     this.stopRequested = false; // /done was sent
     this.session = null;        // { id, cwd, line } for the active session
     this.expectHeartbeatAck = false; // skip relaying the next (idle) ack
+    this.permWaiters = new Map(); // permission id -> resolver
+    this.permSeq = 0;           // monotonic permission request id
   }
 
   setSession(info) {
@@ -57,6 +59,33 @@ class Pilot {
 
   pendingCount() {
     return this.queue.length;
+  }
+
+  // A PreToolUse hook is asking permission. Returns { id, promise }; the daemon
+  // sends a Telegram prompt referencing `id`, then awaits `promise`. If you do
+  // not answer within timeoutMs we deny (a stuck tool must not park forever).
+  createPermission(timeoutMs) {
+    const id = ++this.permSeq;
+    const promise = new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.permWaiters.delete(id);
+        resolve({ decision: 'deny', reason: 'No response on Telegram (timed out).' });
+      }, timeoutMs);
+      this.permWaiters.set(id, (value) => {
+        clearTimeout(timer);
+        this.permWaiters.delete(id);
+        resolve(value);
+      });
+    });
+    return { id, promise };
+  }
+
+  // An Approve / Deny button was tapped. Returns true if a waiter was resolved.
+  resolvePermission(id, decision) {
+    const w = this.permWaiters.get(id);
+    if (!w) return false;
+    w({ decision, reason: decision === 'allow' ? 'Approved via Telegram.' : 'Denied via Telegram.' });
+    return true;
   }
 }
 
