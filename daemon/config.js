@@ -1,0 +1,24 @@
+require('dotenv').config();
+
+const token = process.env.TELEGRAM_BOT_TOKEN;
+const allowedUserId = Number(process.env.ALLOWED_USER_ID);
+
+if (!token || !Number.isInteger(allowedUserId)) {
+  console.error('❌ ERROR: Set TELEGRAM_BOT_TOKEN and a numeric ALLOWED_USER_ID in the .env file.');
+  process.exit(1);
+}
+
+// Port the local bridge listens on. The plugin hooks POST here. If you change
+// it, also export PILOT_PORT in the shell that launches Claude so the hooks
+// reach the right port.
+const port = Number(process.env.PILOT_PORT) || 8787;
+
+// How long the daemon holds a /turn-ended request open while waiting for your
+// next instruction, in ms. Must stay safely below the Stop hook's timeout
+// (set to 600s in the plugin) so the daemon always answers first.
+const pollMs = Number(process.env.PILOT_POLL_MS) || 570000;
+
+// Relay every tool the agent runs to Telegram (noisy). Off by default.
+const relayTools = (process.env.PILOT_RELAY_TOOLS || 'false').toLowerCase() === 'true';
+
+module.exports = { token, allowedUserId, port, pollMs, relayTools };

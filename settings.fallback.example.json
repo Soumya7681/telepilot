@@ -1,0 +1,27 @@
+{
+  "_comment": "Fallback if you do not want to use the plugin system. Copy these hooks into your project's .claude/settings.json and replace ABSOLUTE_PLUGIN_PATH with the real absolute path to claude-pilot/plugin/telegram-pilot. Then start Claude normally (no --plugin-dir needed).",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node \"ABSOLUTE_PLUGIN_PATH/scripts/session-start.js\"" }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node \"ABSOLUTE_PLUGIN_PATH/scripts/stop.js\"", "timeout": 600 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          { "type": "command", "command": "node \"ABSOLUTE_PLUGIN_PATH/scripts/post-tool.js\"" }
+        ]
+      }
+    ]
+  }
+}

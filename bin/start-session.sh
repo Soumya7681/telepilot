@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#
+# Launch a Claude Code session that is piloted from Telegram.
+#
+# Prerequisites: the pilot daemon must already be running (npm start in the
+# claude-pilot directory). Then run this from the project you want Claude to
+# work on, or pass that directory as the first argument.
+#
+# Usage:
+#   ./bin/start-session.sh [working-dir]
+#
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PLUGIN_DIR="$HERE/../plugin/telegram-pilot"
+WORKDIR="${1:-$PWD}"
+
+# Keep the daemon and hooks on the same port (default 8787). Override by
+# exporting PILOT_PORT before running this script.
+export PILOT_PORT="${PILOT_PORT:-8787}"
+
+# The bootstrap prompt forces an initial turn, so the Stop hook fires and the
+# remote-control loop engages immediately.
+BOOTSTRAP="You are being operated remotely via the telegram-pilot plugin. Reply with one short line confirming you are ready, then wait for instructions that will arrive through the Stop hook."
+
+echo "▶ Piloted Claude"
+echo "  working dir : $WORKDIR"
+echo "  plugin dir  : $PLUGIN_DIR"
+echo "  pilot port  : $PILOT_PORT"
+echo
+
+cd "$WORKDIR"
+exec claude \
+  --plugin-dir "$PLUGIN_DIR" \
+  --dangerously-skip-permissions \
+  "$BOOTSTRAP"

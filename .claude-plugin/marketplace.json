@@ -1,0 +1,14 @@
+{
+  "name": "claude-pilot",
+  "owner": {
+    "name": "AiControler"
+  },
+  "description": "Drive a live Claude Code session from Telegram via lifecycle hooks.",
+  "plugins": [
+    {
+      "name": "telegram-pilot",
+      "source": "./plugin/telegram-pilot",
+      "description": "Drive a live Claude Code session from Telegram via lifecycle hooks (SessionStart, Stop, PostToolUse)."
+    }
+  ]
+}
