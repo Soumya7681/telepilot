@@ -18,6 +18,11 @@ WORKDIR="${1:-$PWD}"
 # exporting PILOT_PORT before running this script.
 export PILOT_PORT="${PILOT_PORT:-8787}"
 
+# This is the piloted launcher, so engage remote control for this session. The
+# SessionStart hook reads this and tells the daemon to start under control.
+# Ordinary `claude` sessions leave it unset and stay off.
+export PILOT_AUTOSTART=1
+
 # The bootstrap prompt forces an initial turn, so the Stop hook fires and the
 # remote-control loop engages immediately.
 BOOTSTRAP="You are being operated remotely via the telegram-pilot plugin. Reply with one short line confirming you are ready, then wait for instructions that will arrive through the Stop hook."

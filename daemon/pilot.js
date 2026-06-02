@@ -15,11 +15,40 @@ class Pilot {
     this.expectHeartbeatAck = false; // skip relaying the next (idle) ack
     this.permWaiters = new Map(); // permission id -> resolver
     this.permSeq = 0;           // monotonic permission request id
+    // Remote control is OFF until you start it. It never auto-engages: a session
+    // only becomes piloted when launched with autostart, or when you send /begin
+    // from Telegram. /stop turns it off again mid-session.
+    this.engaged = false;
+    this.questionWaiters = new Map(); // question id -> { resolve, state }
+    this.questionSeq = 0;       // monotonic question request id
+    this.pendingQuestion = null;// the AskUserQuestion currently awaiting your reply
   }
 
   setSession(info) {
     this.session = { id: info.session_id, cwd: info.cwd, line: 0 };
     this.stopRequested = false;
+    // Only the piloted launcher sets autostart; ordinary sessions stay off.
+    this.engaged = !!(info && info.autostart);
+  }
+
+  // /stop - release remote control. Questions and permissions revert to local
+  // prompts and the session is allowed to stop at the next turn boundary.
+  disengage() {
+    this.engaged = false;
+    // Free any parked turn-ended long-poll so Claude stops promptly.
+    let w;
+    while ((w = this.waiters.shift())) w({ action: 'stop' });
+    // Release any pending question/permission to their local fallback.
+    for (const [, entry] of this.questionWaiters) entry.resolve({ disengaged: true });
+    this.questionWaiters.clear();
+    this.pendingQuestion = null;
+    for (const [, resolve] of this.permWaiters) resolve({ decision: 'ask', reason: 'Remote control released.' });
+    this.permWaiters.clear();
+  }
+
+  // /begin - start remote control. Takes effect at Claude's next turn boundary.
+  engage() {
+    this.engaged = true;
   }
 
   // You sent an instruction from Telegram.
@@ -38,6 +67,9 @@ class Pilot {
 
   // Called by /turn-ended. Resolves to { action: 'continue'|'stop'|'wait', instruction? }.
   nextInstruction(timeoutMs) {
+    if (!this.engaged) {
+      return Promise.resolve({ action: 'stop' });
+    }
     if (this.stopRequested) {
       this.stopRequested = false;
       return Promise.resolve({ action: 'stop' });
@@ -86,6 +118,58 @@ class Pilot {
     if (!w) return false;
     w({ decision, reason: decision === 'allow' ? 'Approved via Telegram.' : 'Denied via Telegram.' });
     return true;
+  }
+
+  // Claude called AskUserQuestion. `questions` is its tool_input.questions array:
+  // [{ question, header, options: [{ label, description }], multiSelect }].
+  // Returns { id, questions, promise }. The daemon presents each question on
+  // Telegram (option buttons + free-text), and `promise` resolves once every
+  // question has an answer (or on timeout / disengage). The answers are fed back
+  // to Claude as the deny-reason of the AskUserQuestion tool call.
+  createQuestion(questions, timeoutMs) {
+    const id = ++this.questionSeq;
+    const list = Array.isArray(questions) ? questions : [];
+    const state = { id, list, answers: new Array(list.length).fill(null), current: 0 };
+    const promise = new Promise((resolve) => {
+      const done = (value) => {
+        clearTimeout(timer);
+        this.questionWaiters.delete(id);
+        if (this.pendingQuestion && this.pendingQuestion.id === id) this.pendingQuestion = null;
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        done({ disengaged: true, reason: 'No response on Telegram (timed out).' });
+      }, timeoutMs);
+      this.questionWaiters.set(id, { resolve: done, state });
+    });
+    this.pendingQuestion = state;
+    return { id, state, promise };
+  }
+
+  // Record an answer (from a button tap or a typed reply) for the current
+  // question and advance. Returns { state, finished } or null if id is stale.
+  // `answer` is a human-readable string for that question.
+  answerQuestion(id, answer) {
+    const entry = this.questionWaiters.get(id);
+    if (!entry) return null;
+    const { state, resolve } = entry;
+    state.answers[state.current] = answer;
+    state.current += 1;
+    if (state.current >= state.list.length) {
+      const summary = state.list
+        .map((q, i) => `• ${q.header || q.question || `Q${i + 1}`}: ${state.answers[i]}`)
+        .join('\n');
+      resolve({ answer: summary });
+      return { state, finished: true };
+    }
+    return { state, finished: false };
+  }
+
+  // The active typed reply belongs to a pending question (not a new instruction)
+  // whenever one is awaiting input. Convenience used by the message handler.
+  answerPendingQuestionText(text) {
+    if (!this.pendingQuestion) return null;
+    return this.answerQuestion(this.pendingQuestion.id, text.trim());
   }
 }
 

@@ -156,19 +156,46 @@ Your phone should get a "session is live" message within a second or two.
 > replace `ABSOLUTE_PLUGIN_PATH` with the real absolute path to
 > `claude-pilot/plugin/telegram-pilot`, then start `claude` normally.
 
+## Starting and stopping remote control
+
+**Remote control is off by default and never engages on its own.** Ordinary
+`claude` sessions run exactly as normal - the plugin hooks stay dormant (they
+make no daemon calls and show no prompts) until you explicitly start control.
+
+There are two ways to start it:
+
+- **Launch a piloted session:** run `./bin/start-session.sh` from the project you
+  want Claude to work on. The launcher sets `PILOT_AUTOSTART=1`, so that session
+  begins under remote control.
+- **Start an already-running session from your phone:** send `/begin` on Telegram,
+  then run `/start-remote` at the desk (or just give Claude one more turn) to kick
+  off the loop.
+
+To stop control at any time, send `/stop` on Telegram. Questions and permissions
+go back to the desk and the session stops at the next turn. Send `/begin` to start
+again.
+
 ## Telegram commands
 
 From your private chat with the bot:
 
 | You send   | Effect                                                                      |
 |------------|-----------------------------------------------------------------------------|
-| any text   | Becomes Claude's next instruction; the session continues with it.           |
+| any text   | Becomes Claude's next instruction; the session continues with it. While a question is awaiting your reply, the text is that question's answer instead. |
+| `/begin`   | Start remote control. Takes effect at Claude's next turn (alias: `/resume`). |
+| `/stop`    | Stop remote control: questions and permissions go back to the desk, and the session stops at the next turn. |
 | `/done`    | Let the session finish and stop at the next turn boundary.                  |
-| `/status`  | Show whether a session is active, its `cwd`, and how many instructions are queued. |
+| `/status`  | Show whether control is on, the `cwd`, queued instructions, and whether a question is pending. |
 | `/start`   | Show usage (alias of `/help`).                                              |
 | `/help`    | Show usage.                                                                 |
 
 Notes:
+- **Every question Claude raises is routed to Telegram.** Tool permissions arrive
+  as **Approve / Deny** buttons. Multiple-choice `AskUserQuestion` prompts arrive
+  with **one button per option** (multi-question prompts are asked one at a time);
+  you can tap an option or **type your own answer** as the free-text / "Other"
+  choice. Your answer is fed straight back to Claude, so nothing ever waits at the
+  desk.
 - If you send an instruction while Claude is mid-turn, it is **queued** and
   picked up at the next turn boundary (you get a "📨 Queued" acknowledgement).
 - Claude's replies are pushed to you as `🤖 ...` messages after each turn.
@@ -202,16 +229,26 @@ All endpoints are `POST` and accept/return JSON.
 
 ## The hooks
 
-The plugin registers three hooks in `plugin/telegram-pilot/hooks/hooks.json`.
+The plugin registers four hooks in `plugin/telegram-pilot/hooks/hooks.json`.
 Each hook reads the event payload from stdin and POSTs to the daemon. All are
 best-effort: if the daemon is unreachable they fail open so the session is never
 trapped.
 
-- **`SessionStart`** -> `session-start.js`: tells the daemon a piloted session is
-  live. Never blocks the session.
-- **`Stop`** -> `stop.js` (timeout 600s): the heart of the loop. Reports the
-  finished turn, waits for your instruction, and decides whether Claude continues,
-  idles, or stops.
+**Off by default.** Every hook first reads the shared state file
+(`~/.claude/telegram-pilot-state.json`). While remote control is off the hooks
+exit immediately with no output and no daemon call, so the plugin is invisible
+and ordinary sessions behave normally. The daemon writes this file whenever you
+start (`/begin`) or stop (`/stop`) control, or launch a piloted session.
+
+- **`PreToolUse`** (matcher `.*`) -> `pre-tool.js` (timeout 600s): the question
+  gate. While control is on, it routes `AskUserQuestion` to Telegram as option
+  buttons (or a typed answer) and every other tool to an Approve / Deny prompt.
+  While off, it does nothing and Claude's normal local prompts apply.
+- **`SessionStart`** -> `session-start.js`: tells the daemon a session started and
+  whether it was launched piloted (`PILOT_AUTOSTART=1`). Never blocks the session.
+- **`Stop`** -> `stop.js` (timeout 600s): the heart of the loop. While control is
+  on, it reports the finished turn, waits for your instruction, and decides whether
+  Claude continues, idles, or stops. While off, Claude just stops normally.
 - **`PostToolUse`** (matcher `.*`) -> `post-tool.js`: forwards each tool name to the
   daemon, which only relays it when `PILOT_RELAY_TOOLS=true`.
 
@@ -226,8 +263,10 @@ stdout, based on the daemon's `action`:
 - **`wait`** (idle timeout): the hook prints the same `block` shape with a
   heartbeat instruction that tells Claude to reply exactly `(idle)` and take no
   action. The daemon suppresses that `(idle)` reply.
-- **`stop`** (you sent `/done`) or daemon unreachable: the hook prints nothing
-  meaningful and exits, so Claude stops normally.
+- **`stop`** (you sent `/done` or `/stop`), remote control off, or daemon
+  unreachable: the hook prints nothing and exits, so Claude stops normally. When
+  control is off, the hook short-circuits on the shared state file and never even
+  contacts the daemon.
 
 > **Important - schema note.** The Stop event's only valid continuation shape is
 > `{ decision: "block", reason }`. Do **not** add a `hookSpecificOutput` block to
@@ -247,8 +286,13 @@ stdout, based on the daemon's `action`:
   session.
 - **The session keeps idling / heartbeating.** That is expected while you are away.
   Send `/done` to stop cleanly.
-- **Daemon timeout / "stopping" message.** The hook could not reach the daemon
-  within its window. Check that the daemon is up and on the expected port.
+- **Daemon timeout.** The hook could not reach the daemon within its window.
+  Check that the daemon is up and on the expected port.
+- **Repeated "daemon unreachable" permission prompts.** Remote control is on (the
+  state file says engaged) but the daemon is down, so the gate falls back to a
+  safe local `ask`. Either start the daemon (`npm start`) or send `/stop` (or
+  delete `~/.claude/telegram-pilot-state.json`) to turn control off. With control
+  off, the hooks are silent and never prompt.
 
 ## Caveats
 

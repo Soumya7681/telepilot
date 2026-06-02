@@ -1,5 +1,8 @@
 require('dotenv').config();
 
+const os = require('os');
+const path = require('path');
+
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const allowedUserId = Number(process.env.ALLOWED_USER_ID);
 
@@ -26,4 +29,10 @@ const relayTools = (process.env.PILOT_RELAY_TOOLS || 'false').toLowerCase() === 
 // first. On timeout the request is denied.
 const permPollMs = Number(process.env.PILOT_PERM_POLL_MS) || 595000;
 
-module.exports = { token, allowedUserId, port, pollMs, relayTools, permPollMs };
+// Shared on/off state file. The daemon writes it; the plugin hooks read it to
+// decide whether remote control is engaged. Must match the path the hooks
+// compute (home dir, not tmpdir, which differs across sandboxed processes).
+const stateFile = process.env.PILOT_STATE_FILE ||
+  path.join(os.homedir(), '.claude', 'telegram-pilot-state.json');
+
+module.exports = { token, allowedUserId, port, pollMs, relayTools, permPollMs, stateFile };
