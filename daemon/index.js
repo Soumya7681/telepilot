@@ -301,10 +301,10 @@ const server = http.createServer(async (req, res) => {
   res.end('not found');
 });
 
-server.listen(config.port, '127.0.0.1', () => {
+server.listen(config.port, config.bindHost, () => {
   console.log('🚀 Claude Pilot daemon running');
   console.log(`🔒 Restricted to User ID: ${config.allowedUserId}`);
-  console.log(`🌉 Bridge listening on http://127.0.0.1:${config.port}`);
+  console.log(`🌉 Bridge listening on http://${config.bindHost}:${config.port}`);
   console.log(`⏱️  Long-poll: ${Math.round(config.pollMs / 1000)}s  |  relay tools: ${config.relayTools}`);
 });
 
