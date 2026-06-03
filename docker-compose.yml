@@ -1,0 +1,21 @@
+services:
+  daemon:
+    build: .
+    container_name: claude-pilot-daemon
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Bind inside the container to all interfaces so the published port below
+      # can reach it. HOME drives where the shared state file lives (/root).
+      - PILOT_BIND=0.0.0.0
+      - HOME=/root
+    ports:
+      # Publish only to the host's loopback. The Claude Code plugin hooks POST
+      # to 127.0.0.1:8787 on the host, which forwards into the container. Works
+      # on Linux, macOS, and Windows (Docker Desktop) alike.
+      - "127.0.0.1:8787:8787"
+    volumes:
+      # Shared on/off state file. The daemon writes it; the host-side plugin
+      # hooks read it. Mount the host's ~/.claude so both see the same file.
+      - ${HOME}/.claude:/root/.claude

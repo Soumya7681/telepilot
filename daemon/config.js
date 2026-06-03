@@ -16,6 +16,11 @@ if (!token || !Number.isInteger(allowedUserId)) {
 // reach the right port.
 const port = Number(process.env.PILOT_PORT) || 8787;
 
+// Address the bridge binds to. Defaults to loopback so native runs stay local.
+// In Docker set PILOT_BIND=0.0.0.0 so a published port can reach it; the host
+// port is still mapped to 127.0.0.1 only, keeping the bridge off the network.
+const bindHost = process.env.PILOT_BIND || '127.0.0.1';
+
 // How long the daemon holds a /turn-ended request open while waiting for your
 // next instruction, in ms. Must stay safely below the Stop hook's timeout
 // (set to 600s in the plugin) so the daemon always answers first.
@@ -35,4 +40,4 @@ const permPollMs = Number(process.env.PILOT_PERM_POLL_MS) || 595000;
 const stateFile = process.env.PILOT_STATE_FILE ||
   path.join(os.homedir(), '.claude', 'telegram-pilot-state.json');
 
-module.exports = { token, allowedUserId, port, pollMs, relayTools, permPollMs, stateFile };
+module.exports = { token, allowedUserId, port, bindHost, pollMs, relayTools, permPollMs, stateFile };

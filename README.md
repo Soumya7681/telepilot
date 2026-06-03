@@ -106,6 +106,9 @@ claude-pilot/
 ├── bin/start-session.sh        launches a piloted claude session
 ├── .claude-plugin/marketplace.json     marketplace entry for the plugin
 ├── settings.fallback.example.json      hooks for .claude/settings.json (no plugin dir)
+├── Dockerfile                          containerized daemon image
+├── docker-compose.yml                  runs the daemon (cross-platform)
+├── .dockerignore
 ├── .env.example
 └── package.json
 ```
@@ -113,7 +116,8 @@ claude-pilot/
 ## Requirements
 
 - **Node.js** (the daemon and hook scripts are plain Node; developed on Node 24,
-  Node 18+ should be fine).
+  Node 18+ should be fine). The hook scripts always run on the host under Node;
+  the daemon can run either under Node or in Docker (see [Setup](#setup)).
 - **Claude Code** CLI installed and on your `PATH`, with hook support.
 - A **Telegram bot token** and your numeric **Telegram user ID**.
 
@@ -136,6 +140,28 @@ npm start
 Leave it running. On startup it prints the restricted user ID, the bridge
 address (default `127.0.0.1:8787`), the long-poll window, and whether tool
 relaying is on.
+
+#### Or run the daemon in Docker (any OS)
+
+A `Dockerfile` and `docker-compose.yml` are included so you can run the daemon
+without a local Node install. This works the same on Linux, macOS, and Windows
+(Docker Desktop):
+```bash
+cp .env.example .env      # fill in TELEGRAM_BOT_TOKEN and ALLOWED_USER_ID first
+docker compose up -d --build
+docker compose logs -f    # should show "Bridge listening on http://0.0.0.0:8787"
+```
+How it stays both portable and local-only:
+- Inside the container the daemon binds `0.0.0.0` (via `PILOT_BIND`), but the
+  port is published **only to the host's loopback** (`127.0.0.1:8787:8787`), so
+  the bridge is never exposed to your network.
+- The host's `~/.claude` is mounted into the container, so the daemon and the
+  host-side plugin hooks share the same `telegram-pilot-state.json` on/off file.
+
+The daemon and your piloted `claude` session must run on the **same machine**:
+the hooks POST to `127.0.0.1:8787` and read that shared state file. Manage the
+container with `docker compose down`, `docker compose restart`, and rebuild after
+code changes with `docker compose up -d --build`.
 
 ### 3. Launch a piloted Claude session
 From the project you want Claude to work on:
@@ -210,6 +236,7 @@ Set in `.env` (loaded via `dotenv`):
 | `TELEGRAM_BOT_TOKEN` | yes      | -         | Bot token from @BotFather.                                       |
 | `ALLOWED_USER_ID`    | yes      | -         | Numeric Telegram user ID allowed to use the bot. Must be an integer. |
 | `PILOT_PORT`         | no       | `8787`    | Localhost bridge port. If you change it, also export `PILOT_PORT` in the shell that launches Claude so the hooks reach the right port (the launcher does this for you). |
+| `PILOT_BIND`         | no       | `127.0.0.1` | Address the bridge binds to. Leave as loopback for native runs. Docker sets this to `0.0.0.0` so the published (loopback-only) port can reach it. |
 | `PILOT_POLL_MS`      | no       | `570000`  | How long the daemon parks a turn waiting for you (ms). Must stay safely under the 600s Stop-hook timeout so the daemon always answers first. |
 | `PILOT_RELAY_TOOLS`  | no       | `false`   | Relay the name of every tool Claude runs to Telegram (noisy). Set to `true` to enable. |
 
@@ -322,6 +349,8 @@ stdout, based on the daemon's `action`:
 
 This gives a remote user an autonomous Claude Code agent on your machine with
 tools auto-approved. The only access gate is your Telegram user ID, and the
-bridge binds to `127.0.0.1` (local only). Keep your bot token secret, treat
-`.env` as a credential (it is gitignored), and run the daemon only on a trusted
-host.
+bridge is local only - it binds to `127.0.0.1` natively, and under Docker it
+binds `0.0.0.0` inside the container but publishes the port only to the host's
+loopback, so it is never exposed to the network either way. Keep your bot token
+secret, treat `.env` as a credential (it is gitignored), and run the daemon only
+on a trusted host.
