@@ -20,7 +20,8 @@ function syncState() {
     fs.writeFileSync(config.stateFile, JSON.stringify({
       engaged: pilot.engaged,
       sessionId: pilot.boundSessionId,
-      armed: pilot.armNext
+      armed: pilot.armNext,
+      verbose: pilot.verbose
     }));
   } catch (e) {
     console.error('[pilot] could not write state file:', e.message);
@@ -31,6 +32,10 @@ function syncState() {
     console.error('[pilot] could not write sessions file:', e.message);
   }
 }
+
+// Initial live-feed default from the environment; a persisted /verbose choice
+// (restored just below) takes precedence over it.
+pilot.verbose = config.relayTools;
 
 // Resume from the last snapshot so a restart keeps the sessions it had learned
 // about (and any active binding) instead of starting blank.
@@ -161,7 +166,8 @@ bot.on('message', (msg) => {
       '/done   - let the session finish and stop\n' +
       '/clear  - drop all queued instructions (the current turn still finishes)\n' +
       '/status - show control + session state\n' +
-      '/ping   - check the daemon is alive (no reply = bridge is down)\n\n' +
+      '/ping   - check the daemon is alive (no reply = bridge is down)\n' +
+      '/verbose- toggle a live feed of each tool Claude runs during a turn\n\n' +
       'While control is on: send any text as Claude\'s next instruction, or tap a ' +
       'quick-reply button under each reply. You\'ll see “▶️ Working on it…” and a ' +
       'typing cue while Claude runs, then its reply. When Claude asks a question, ' +
@@ -175,6 +181,16 @@ bot.on('message', (msg) => {
       `🏓 pong - daemon up ${humanDuration(Date.now() - startedAt)}.\n` +
       `control: ${pilot.engaged ? 'ON' : (pilot.armNext ? 'ARMED' : 'OFF')}\n` +
       `last turn: ${last}`
+    );
+  }
+
+  if (cmd === '/verbose') {
+    pilot.verbose = !pilot.verbose;
+    syncState();
+    return void send(
+      pilot.verbose
+        ? '🔊 Live progress ON. You\'ll see each tool Claude runs during a turn.'
+        : '🔇 Live progress OFF. Only turn replies and prompts will show.'
     );
   }
 
@@ -268,6 +284,28 @@ function summarizeInput(tool, input) {
     return s.length > 600 ? s.slice(0, 600) + ' ...(truncated)' : s;
   } catch (_) {
     return '(uninspectable input)';
+  }
+}
+
+// Compact one-line summary of a tool call for the live progress feed: an icon
+// plus the most useful detail (command, file, or pattern), truncated.
+function toolSummary(tool, input) {
+  const clip = (s, n) => {
+    const flat = String(s).replace(/\s+/g, ' ').trim();
+    return flat.length > n ? flat.slice(0, n) + '…' : flat;
+  };
+  try {
+    input = input || {};
+    if (tool === 'Bash' && typeof input.command === 'string') return `💻 ${clip(input.command, 120)}`;
+    if (tool === 'Edit' || tool === 'Write' || tool === 'NotebookEdit') return `📝 ${tool} ${clip(input.file_path || '', 100)}`;
+    if (tool === 'Read') return `📖 ${clip(input.file_path || '', 100)}`;
+    if (tool === 'Grep') return `🔍 ${clip(input.pattern || '', 100)}`;
+    if (tool === 'Glob') return `🔍 ${clip(input.pattern || '', 100)}`;
+    if (tool === 'WebFetch' || tool === 'WebSearch') return `🌐 ${clip(input.url || input.query || '', 100)}`;
+    if (tool === 'Task') return `🤖 ${clip(input.description || 'subagent', 100)}`;
+    return `🔧 ${tool}`;
+  } catch (_) {
+    return `🔧 ${tool}`;
   }
 }
 
@@ -445,8 +483,8 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && req.url === '/tool') {
-    if (config.relayTools && body.tool_name && pilot.isBound(body.session_id)) {
-      send(`🔧 ${body.tool_name}`);
+    if (pilot.verbose && body.tool_name && pilot.isBound(body.session_id)) {
+      send(toolSummary(body.tool_name, body.tool_input));
     }
     return reply(res, { ok: true });
   }

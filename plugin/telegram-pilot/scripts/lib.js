@@ -44,6 +44,13 @@ function shouldContactDaemon(sessionId) {
   return s.engaged === true && !!sessionId && s.sessionId === sessionId;
 }
 
+// Is the live progress feed (/verbose) on for this bound session? Used by the
+// PostToolUse hook to decide whether relaying each tool is worth a daemon call.
+function isVerboseFor(sessionId) {
+  const s = pilotState();
+  return s.verbose === true && s.engaged === true && !!sessionId && s.sessionId === sessionId;
+}
+
 // POST JSON to the local pilot daemon. Resolves with the parsed JSON response,
 // or rejects on network/timeout error. timeoutMs must exceed the daemon's
 // long-poll window so the daemon answers before we give up.
@@ -84,4 +91,4 @@ function readStdin() {
   });
 }
 
-module.exports = { post, readStdin, pilotState, isEngagedFor, shouldContactDaemon, PORT, STATE_FILE };
+module.exports = { post, readStdin, pilotState, isEngagedFor, shouldContactDaemon, isVerboseFor, PORT, STATE_FILE };
