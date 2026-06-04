@@ -216,7 +216,8 @@ From your private chat with the bot:
 | `/stop`    | Stop remote control: questions and permissions go back to the desk, and the session stops at the next turn. |
 | `/done`    | Let the session finish and stop at the next turn boundary.                  |
 | `/clear`   | Drop all queued-but-not-yet-run instructions (alias: `/clearqueue`). The current turn and any pending question/permission are untouched. |
-| `/status`  | Show whether control is on, the `cwd`, queued instructions, and whether a question is pending. |
+| `/status`  | Show whether control is on, the `cwd`, queued instructions, how long since the last turn, and whether a question is pending. |
+| `/ping`    | Check the daemon is alive (reports uptime, control state, last turn). No reply means the bridge is down. |
 | `/start`   | Show usage (alias of `/help`).                                              |
 | `/help`    | Show usage.                                                                 |
 
