@@ -16,7 +16,7 @@
  *
  * If the daemon is unreachable we allow the stop so the session never hangs.
  */
-const { post, readStdin, isEngagedFor } = require('./lib');
+const { post, readStdin, shouldContactDaemon } = require('./lib');
 
 const HEARTBEAT =
   '[telegram-pilot] No new instruction has arrived yet. Do NOT use any tools ' +
@@ -34,10 +34,12 @@ function continueWith(instruction) {
 }
 
 (async () => {
-  // Off by default, and only for the one session remote control is bound to.
-  // Any other Claude CLI session stops normally - the loop never engages on it.
+  // Off by default. We contact the daemon when this session is the bound one
+  // (the normal loop) or when remote control is armed (so an already-running
+  // session can be adopted at this turn boundary). Any other Claude CLI session
+  // stays silent and stops normally - the loop never engages on it.
   const payload = await readStdin();
-  if (!isEngagedFor(payload.session_id)) process.exit(0);
+  if (!shouldContactDaemon(payload.session_id)) process.exit(0);
 
   let result;
   try {

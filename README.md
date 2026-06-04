@@ -194,8 +194,12 @@ There are two ways to start it:
   want Claude to work on. The launcher sets `PILOT_AUTOSTART=1`, so that session
   begins under remote control.
 - **Start an already-running session from your phone:** send `/begin` on Telegram,
-  then run `/start-remote` at the desk (or just give Claude one more turn) to kick
-  off the loop.
+  then run `/start-remote` in the session you want at the desk (or just give Claude
+  one more turn). `/begin` *arms* remote control, so the next session to take a turn
+  is adopted - even one the daemon never saw at launch (for example a session you
+  started before the daemon, or one still running after a daemon restart).
+  `/start-remote` simply forces that turn so the adoption happens immediately, and
+  it binds whichever session you run it in (handy when several are open).
 
 To stop control at any time, send `/stop` on Telegram. Questions and permissions
 go back to the desk and the session stops at the next turn. Send `/begin` to start
@@ -273,18 +277,22 @@ best-effort: if the daemon is unreachable they fail open so the session is never
 trapped.
 
 **Off by default, and scoped to one session.** Every hook first reads the shared
-state file (`~/.claude/telegram-pilot-state.json`), which records both whether
-control is `engaged` and the `sessionId` it is **bound** to. A hook engages only
-when control is on *and* the bound `sessionId` matches its own session. So even
-with the plugin installed user-wide, only the one activated session is piloted -
-every other Claude CLI on the machine exits the hooks immediately with no daemon
-call and behaves completely normally. The daemon writes this file whenever you
-start (`/begin`) or stop (`/stop`) control, or launch a piloted session.
+state file (`~/.claude/telegram-pilot-state.json`), which records whether control
+is `engaged`, the `sessionId` it is **bound** to, and whether it is `armed`. The
+`Stop` hook contacts the daemon when its session is the bound one *or* when control
+is `armed` (so an un-bound session can announce itself and be adopted); other hooks
+engage only for the bound session. So even with the plugin installed user-wide,
+only the activated session is piloted - every other Claude CLI on the machine exits
+the hooks immediately and behaves completely normally. The daemon writes this file
+whenever you start (`/begin`) or stop (`/stop`) control, or launch a piloted session.
 
 A session becomes the bound one when it is launched piloted (`PILOT_AUTOSTART=1`),
-or when you send `/begin` (which binds the most recently seen session, or arms
-the next one to start if none is running yet). Launching a piloted session, or
-sending `/begin` again, re-binds to that session.
+or when you send `/begin`. `/begin` arms control and binds the most recently seen
+session if one is known; while armed, the next session to take a turn is adopted,
+which is how an already-running session (or one running after a daemon restart) is
+picked up. The daemon also persists what it knows to
+`~/.claude/telegram-pilot-sessions.json` and reloads it on startup, so a restart
+resumes instead of forgetting every session.
 
 - **`PreToolUse`** (matcher `.*`) -> `pre-tool.js` (timeout 600s): the question
   gate. While control is on, it routes `AskUserQuestion` to Telegram as option

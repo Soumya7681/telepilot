@@ -33,6 +33,17 @@ function isEngagedFor(sessionId) {
   return s.engaged === true && !!sessionId && s.sessionId === sessionId;
 }
 
+// Should this session contact the daemon at its turn boundary? True when it is
+// the bound session (the normal control loop) OR when remote control is armed
+// but not yet bound - so an already-running session can announce itself and be
+// adopted (this is the path /start-remote relies on). When neither holds, the
+// hook stays silent and the session behaves like an ordinary, un-piloted one.
+function shouldContactDaemon(sessionId) {
+  const s = pilotState();
+  if (s.armed === true) return true;
+  return s.engaged === true && !!sessionId && s.sessionId === sessionId;
+}
+
 // POST JSON to the local pilot daemon. Resolves with the parsed JSON response,
 // or rejects on network/timeout error. timeoutMs must exceed the daemon's
 // long-poll window so the daemon answers before we give up.
@@ -73,4 +84,4 @@ function readStdin() {
   });
 }
 
-module.exports = { post, readStdin, pilotState, isEngagedFor, PORT, STATE_FILE };
+module.exports = { post, readStdin, pilotState, isEngagedFor, shouldContactDaemon, PORT, STATE_FILE };

@@ -40,4 +40,10 @@ const permPollMs = Number(process.env.PILOT_PERM_POLL_MS) || 595000;
 const stateFile = process.env.PILOT_STATE_FILE ||
   path.join(os.homedir(), '.claude', 'telegram-pilot-state.json');
 
-module.exports = { token, allowedUserId, port, bindHost, pollMs, relayTools, permPollMs, stateFile };
+// Full daemon snapshot (known sessions + engagement) so a restart can resume
+// rather than forget every session it had learned about. Only the daemon reads
+// and writes this; the hooks use the lighter stateFile above.
+const sessionsFile = process.env.PILOT_SESSIONS_FILE ||
+  path.join(os.homedir(), '.claude', 'telegram-pilot-sessions.json');
+
+module.exports = { token, allowedUserId, port, bindHost, pollMs, relayTools, permPollMs, stateFile, sessionsFile };

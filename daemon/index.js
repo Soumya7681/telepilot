@@ -8,19 +8,39 @@ const { lastAssistantText } = require('./transcript');
 const bot = new TelegramBot(config.token, { polling: true });
 const pilot = new Pilot();
 
-// Mirror the engaged state to the shared file the plugin hooks read. Call this
-// after every toggle so the hooks (separate processes) see the change at once.
+// Mirror the daemon state to disk. Two files:
+//  - stateFile: the light record the plugin hooks read every turn
+//    ({ engaged, sessionId, armed }). `armed` lets an un-bound session contact
+//    the daemon so it can be adopted (see the /turn-ended handler).
+//  - sessionsFile: the full snapshot so a restart resumes instead of forgetting
+//    every known session.
+// Call after every state change so the hooks (separate processes) see it at once.
 function syncState() {
   try {
     fs.writeFileSync(config.stateFile, JSON.stringify({
       engaged: pilot.engaged,
-      sessionId: pilot.boundSessionId
+      sessionId: pilot.boundSessionId,
+      armed: pilot.armNext
     }));
   } catch (e) {
     console.error('[pilot] could not write state file:', e.message);
   }
+  try {
+    fs.writeFileSync(config.sessionsFile, JSON.stringify(pilot.snapshot()));
+  } catch (e) {
+    console.error('[pilot] could not write sessions file:', e.message);
+  }
 }
-// Start from a clean, known-off state so a stale file never leaves hooks armed.
+
+// Resume from the last snapshot so a restart keeps the sessions it had learned
+// about (and any active binding) instead of starting blank.
+try {
+  pilot.restore(JSON.parse(fs.readFileSync(config.sessionsFile, 'utf8')));
+  console.log(`[pilot] restored ${pilot.knownSessions.size} session(s); engaged=${pilot.engaged}`);
+} catch (_) {
+  // No snapshot yet (first run) or unreadable - start fresh.
+}
+// Mirror the (restored or fresh) state out so the hook state file is in sync.
 syncState();
 
 // In a private chat, chat.id equals the user's id. We default to that and
@@ -138,15 +158,19 @@ bot.on('message', (msg) => {
   }
 
   if (cmd === '/begin' || cmd === '/resume') {
-    const { armed } = pilot.engage();
+    const { armed, already } = pilot.engage();
     syncState();
     return void send(
-      armed
-        ? '🟢 Remote control armed. Launch or continue a session at the desk and ' +
-          'that one session will be piloted from here.'
+      already
+        ? `🟢 Remote control is already on for this session${pilot.session && pilot.session.cwd ? ` (${pilot.session.cwd})` : ''}.`
+        : armed
+        ? '🟢 Remote control armed. The next session to take a turn will be piloted. ' +
+          'For a session already running at the desk, run /start-remote there to ' +
+          'hand it over now.'
         : `🟢 Remote control started for this session${pilot.session && pilot.session.cwd ? ` (${pilot.session.cwd})` : ''}. ` +
-          'It engages at Claude\'s next turn. Only this session is piloted; other ' +
-          'sessions stay normal. If it\'s idle at the desk, run /start-remote there.'
+          'It engages at Claude\'s next turn. If that session is idle (or this ' +
+          'picked the wrong one), run /start-remote in the session you want and it ' +
+          'will be adopted instead.'
     );
   }
 
@@ -390,10 +414,28 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && req.url === '/turn-ended') {
+    // Always remember the session that just produced a turn - this keeps the
+    // known-session map current and is what makes a daemon restart recoverable.
+    pilot.touchSession(body.session_id, body.cwd);
+
+    // Adopt an already-running session: if remote control is armed and not yet
+    // bound to this one, bind it now. This is the path /start-remote relies on -
+    // a session the daemon never saw at SessionStart (e.g. started before the
+    // daemon, or after a restart) gets picked up at its next turn boundary.
+    if (pilot.armNext && pilot.boundSessionId !== body.session_id) {
+      pilot.bind(body.session_id, body.cwd);
+      send(`🟢 Adopted this session (${body.cwd || 'unknown dir'}). Remote control is on.`);
+    }
+
     // Only the bound session drives the loop; any other session stops normally.
     if (!pilot.isBound(body.session_id)) {
+      syncState();
       return reply(res, { action: 'stop' });
     }
+
+    // A session is now driving, so stop trying to adopt others.
+    if (pilot.armNext) { pilot.armNext = false; syncState(); }
+
     // A turn just finished, so stop the "working/typing" cue from the last one.
     stopWorking();
 

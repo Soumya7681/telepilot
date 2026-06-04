@@ -47,13 +47,28 @@ class Pilot {
     return { bound: false };
   }
 
-  // Bind remote control to one session. All hooks gate on this id.
+  // Bind remote control to one session. All hooks gate on this id. Note: this
+  // intentionally does NOT touch armNext - the caller decides whether to keep
+  // remote control armed (so a different live session can still be adopted) or
+  // clear it. Resets the transcript line cursor to 0, so never re-bind a session
+  // that is already bound or its whole transcript would be relayed again.
   bind(sessionId, cwd) {
     this.engaged = true;
     this.boundSessionId = sessionId;
     const known = this.knownSessions.get(sessionId);
     this.session = { id: sessionId, cwd: cwd || (known && known.cwd), line: 0 };
     this.stopRequested = false;
+  }
+
+  // Remember (or refresh) a session without binding it. Called on every turn of
+  // an armed-but-unbound session so the daemon always knows the live sessions -
+  // this is what lets an already-running session be adopted, and what survives a
+  // daemon restart together with snapshot()/restore().
+  touchSession(id, cwd) {
+    if (!id) return;
+    const prev = this.knownSessions.get(id);
+    this.knownSessions.delete(id);
+    this.knownSessions.set(id, { id, cwd: cwd || (prev && prev.cwd) });
   }
 
   // Is this session the one remote control is bound to?
@@ -78,19 +93,54 @@ class Pilot {
     this.permWaiters.clear();
   }
 
-  // /begin - start remote control. Bind to the most recently seen session if
-  // one exists; otherwise arm so the next session to register gets bound.
-  // Returns { armed: true } when waiting for a session, { armed: false } when
-  // bound immediately. Takes effect at that session's next turn boundary.
+  // /begin - start remote control. Always ARMS, so the next session to drive a
+  // turn (e.g. the already-running one where you then run /start-remote) gets
+  // adopted even if the daemon never saw its SessionStart. As a convenience it
+  // also binds the most recently seen session immediately, so the common
+  // single-session case engages without /start-remote; keeping armNext set lets
+  // a different live session still take over by producing the next turn.
+  // Returns { armed: true } when only waiting, { armed: false } when also bound.
   engage() {
+    if (this.engaged && this.boundSessionId) return { armed: false, already: true };
     let last = null;
     for (const s of this.knownSessions.values()) last = s; // newest
+    this.armNext = true;
     if (last) {
       this.bind(last.id, last.cwd);
+      this.armNext = true; // bind() leaves armNext alone; keep armed for re-adopt
       return { armed: false };
     }
-    this.armNext = true;
     return { armed: true };
+  }
+
+  // Serialize the daemon's durable state so a restart can resume instead of
+  // forgetting every known session. Pairs with restore().
+  snapshot() {
+    return {
+      engaged: this.engaged,
+      boundSessionId: this.boundSessionId,
+      armNext: this.armNext,
+      knownSessions: Array.from(this.knownSessions.values())
+    };
+  }
+
+  // Rehydrate from snapshot() on startup. Transient per-turn fields (queue,
+  // waiters, pending question/permission) are deliberately NOT restored - only
+  // the session map and engagement survive a restart.
+  restore(s) {
+    if (!s || typeof s !== 'object') return;
+    if (Array.isArray(s.knownSessions)) {
+      for (const k of s.knownSessions) {
+        if (k && k.id) this.knownSessions.set(k.id, { id: k.id, cwd: k.cwd });
+      }
+    }
+    this.engaged = !!s.engaged;
+    this.boundSessionId = s.boundSessionId || null;
+    this.armNext = !!s.armNext;
+    if (this.engaged && this.boundSessionId) {
+      const known = this.knownSessions.get(this.boundSessionId);
+      this.session = { id: this.boundSessionId, cwd: known && known.cwd, line: 0 };
+    }
   }
 
   // You sent an instruction from Telegram. Returns { dispatched, position }:
