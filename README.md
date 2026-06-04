@@ -215,6 +215,7 @@ From your private chat with the bot:
 | `/begin`   | Start remote control. Takes effect at Claude's next turn (alias: `/resume`). |
 | `/stop`    | Stop remote control: questions and permissions go back to the desk, and the session stops at the next turn. |
 | `/done`    | Let the session finish and stop at the next turn boundary.                  |
+| `/now <instruction>` | Interrupt the running turn and redirect Claude to this now, instead of queueing it. Takes effect at Claude's next tool call (the `PreToolUse` checkpoint), or at the turn boundary if the turn runs no more tools. A queued instruction can also be promoted to an interrupt with its "⏸ Run now" button. |
 | `/clear`   | Drop all queued-but-not-yet-run instructions (alias: `/clearqueue`). The current turn and any pending question/permission are untouched. |
 | `/status`  | Show whether control is on, the `cwd`, queued instructions, how long since the last turn, and whether a question is pending. |
 | `/ping`    | Check the daemon is alive (reports uptime, control state, last turn). No reply means the bridge is down. |

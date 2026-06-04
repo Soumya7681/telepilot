@@ -30,6 +30,10 @@ class Pilot {
     this.questionWaiters = new Map(); // question id -> { resolve, state }
     this.questionSeq = 0;       // monotonic question request id
     this.pendingQuestion = null;// the AskUserQuestion currently awaiting your reply
+    // A redirect to apply mid-turn: consumed at the next PreToolUse checkpoint
+    // (deny the tool, hand Claude this instruction) or at the turn boundary,
+    // whichever comes first. This is how /now interrupts a running task.
+    this.interrupt = null;
   }
 
   // A session announced itself (SessionStart). Record it, and bind remote control
@@ -85,6 +89,7 @@ class Pilot {
     this.engaged = false;
     this.boundSessionId = null;
     this.armNext = false;
+    this.interrupt = null;
     // Free any parked turn-ended long-poll so Claude stops promptly.
     let w;
     while ((w = this.waiters.shift())) w({ action: 'stop' });
@@ -161,6 +166,28 @@ class Pilot {
     return { dispatched: false, position: this.queue.length };
   }
 
+  // You asked to interrupt the running turn (/now). If a turn boundary is
+  // already parked (nothing is running), just dispatch it like a normal
+  // instruction so Claude starts at once. Otherwise stash it: the next
+  // PreToolUse checkpoint denies the in-flight tool and hands Claude this
+  // instruction, and the turn boundary applies it too as a fallback.
+  requestInterrupt(text) {
+    const waiter = this.waiters.shift();
+    if (waiter) {
+      waiter({ action: 'continue', instruction: text });
+      return { dispatched: true };
+    }
+    this.interrupt = text;
+    return { dispatched: false };
+  }
+
+  // Consume any pending interrupt (returns the instruction or null).
+  takeInterrupt() {
+    const t = this.interrupt;
+    this.interrupt = null;
+    return t;
+  }
+
   // You sent /clear - drop all queued-but-not-yet-run instructions. Does not
   // touch the current turn or any pending question/permission. Returns the
   // number of instructions discarded.
@@ -168,6 +195,16 @@ class Pilot {
     const n = this.queue.length;
     this.queue = [];
     return n;
+  }
+
+  // Remove the first queued instruction matching `text` (used when promoting a
+  // queued instruction to an interrupt, so it doesn't also run from the queue).
+  // Returns true if it was still queued.
+  removeQueued(text) {
+    const i = this.queue.indexOf(text);
+    if (i < 0) return false;
+    this.queue.splice(i, 1);
+    return true;
   }
 
   // You sent /done - let the session stop at the next turn boundary.
@@ -181,6 +218,11 @@ class Pilot {
   nextInstruction(timeoutMs) {
     if (!this.engaged) {
       return Promise.resolve({ action: 'stop' });
+    }
+    // A pending interrupt that wasn't consumed mid-turn (e.g. a text-only turn
+    // that ran no tools) is applied here at the boundary, ahead of the queue.
+    if (this.interrupt) {
+      return Promise.resolve({ action: 'continue', instruction: this.takeInterrupt() });
     }
     if (this.stopRequested) {
       this.stopRequested = false;
