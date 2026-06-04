@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+/**
+ * pilot - desk co-pilot CLI for the telegram-pilot daemon.
+ *
+ * Drives the same live session as Telegram over the local bridge, so you can
+ * control from the keyboard while a phone is also connected. Every action is
+ * echoed to Telegram so both sides stay in sync.
+ *
+ * Usage:
+ *   pilot "<instruction>"        send an instruction (queues during a turn)
+ *   pilot now "<instruction>"    interrupt the current turn and switch now
+ *   pilot done                   let the session stop after the current turn
+ *   pilot stop                   release remote control
+ *   pilot begin                  start remote control
+ *   pilot clear                  drop queued instructions
+ *   pilot status                 show control + session state
+ *   pilot ping                   check the daemon is alive
+ *
+ * Talks to 127.0.0.1:$PILOT_PORT (default 8787); export PILOT_PORT if you
+ * changed it for the daemon.
+ */
+const http = require('http');
+
+const PORT = process.env.PILOT_PORT || 8787;
+const VERBS = new Set(['begin', 'stop', 'done', 'clear', 'status', 'ping', 'now', 'instruct']);
+
+const USAGE = [
+  'Usage:',
+  '  pilot "<instruction>"        send an instruction (queues during a turn)',
+  '  pilot now "<instruction>"    interrupt the current turn and switch now',
+  '  pilot done                   stop after the current turn',
+  '  pilot stop                   release remote control',
+  '  pilot begin                  start remote control',
+  '  pilot clear                  drop queued instructions',
+  '  pilot status | ping'
+].join('\n');
+
+const args = process.argv.slice(2);
+if (args.length === 0 || args[0] === '-h' || args[0] === '--help') {
+  console.log(USAGE);
+  process.exit(args.length === 0 ? 1 : 0);
+}
+
+// A leading known verb selects the action; anything else is a bare instruction.
+let action, text;
+if (VERBS.has(args[0])) {
+  action = args[0];
+  text = args.slice(1).join(' ');
+} else {
+  action = 'instruct';
+  text = args.join(' ');
+}
+
+if ((action === 'instruct' || action === 'now') && !text.trim()) {
+  console.error(`pilot ${action}: missing instruction text\n\n${USAGE}`);
+  process.exit(1);
+}
+
+const payload = Buffer.from(JSON.stringify({ action, text }));
+const req = http.request(
+  {
+    host: '127.0.0.1',
+    port: PORT,
+    path: '/control',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length }
+  },
+  (res) => {
+    let out = '';
+    res.on('data', (c) => { out += c; });
+    res.on('end', () => {
+      let parsed;
+      try { parsed = JSON.parse(out || '{}'); } catch (_) { parsed = {}; }
+      const msg = parsed.message || out || '(no response)';
+      if (parsed.ok === false) {
+        console.error(msg);
+        process.exit(1);
+      }
+      console.log(msg);
+    });
+  }
+);
+req.on('error', (e) => {
+  console.error(`pilot: cannot reach the daemon on 127.0.0.1:${PORT} (${e.message}). Is it running (npm start)?`);
+  process.exit(1);
+});
+req.setTimeout(5000, () => req.destroy(new Error('timeout')));
+req.write(payload);
+req.end();

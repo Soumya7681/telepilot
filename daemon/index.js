@@ -94,6 +94,17 @@ function humanDuration(ms) {
   return `${h}h ${m % 60}m`;
 }
 
+// Plain-text state summary, shared by the `pilot status` desk command.
+function controlStatusText() {
+  const head = pilot.engaged ? 'ON' : (pilot.armNext ? 'ARMED' : 'OFF');
+  const sess = pilot.engaged && pilot.session
+    ? `${String(pilot.session.id).slice(0, 8)}… (${pilot.session.cwd || 'unknown dir'})`
+    : 'none';
+  const last = lastTurnAt ? `${humanDuration(Date.now() - lastTurnAt)} ago` : 'none';
+  return `control: ${head}\nbound: ${sess}\nqueued: ${pilot.pendingCount()}\n` +
+    `last turn: ${last}\nverbose: ${pilot.verbose ? 'on' : 'off'}`;
+}
+
 // ---------- Quick-reply shortcuts ----------
 // Tappable common instructions attached to every turn reply, so you can drive
 // the session from your phone without typing. `stop` maps to /done; the rest
@@ -557,6 +568,61 @@ const server = http.createServer(async (req, res) => {
       send(toolSummary(body.tool_name, body.tool_input));
     }
     return reply(res, { ok: true });
+  }
+
+  // Desk co-pilot: the `bin/pilot` CLI drives the same session as Telegram, so
+  // you can control from the keyboard while a phone is also connected. Every
+  // action is echoed to Telegram so both sides stay in sync.
+  if (req.method === 'POST' && req.url === '/control') {
+    const action = String(body.action || '').toLowerCase();
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    const preview = (t) => t.replace(/\s+/g, ' ').trim().slice(0, 80);
+
+    if (action === 'status') return reply(res, { ok: true, message: controlStatusText() });
+    if (action === 'ping') {
+      return reply(res, { ok: true, message: `daemon up ${humanDuration(Date.now() - startedAt)}, control ${pilot.engaged ? 'ON' : (pilot.armNext ? 'ARMED' : 'OFF')}` });
+    }
+    if (action === 'begin') {
+      const { armed, already } = pilot.engage();
+      syncState();
+      send('🖥 Desk started remote control.');
+      return reply(res, { ok: true, message: already ? 'already engaged' : (armed ? 'armed - next session to take a turn is adopted' : 'engaged') });
+    }
+    if (action === 'stop') {
+      pilot.disengage();
+      stopWorking();
+      syncState();
+      send('🖥 Desk stopped remote control.');
+      return reply(res, { ok: true, message: 'remote control stopped' });
+    }
+    if (action === 'done') {
+      pilot.requestStop();
+      stopWorking();
+      send('🖥 Desk: session will stop after the current turn.');
+      return reply(res, { ok: true, message: 'will stop after current turn' });
+    }
+    if (action === 'clear') {
+      const n = pilot.clearQueue();
+      return reply(res, { ok: true, message: `cleared ${n} queued instruction(s)` });
+    }
+    if (action === 'instruct' || action === 'now') {
+      if (!text) return reply(res, { ok: false, message: 'no instruction text given' });
+      if (!pilot.engaged) {
+        return reply(res, { ok: false, message: pilot.armNext
+          ? 'armed but no session bound yet - run /start-remote in the session you want'
+          : 'remote control is OFF (run: pilot begin)' });
+      }
+      if (action === 'now') {
+        const { dispatched } = pilot.requestInterrupt(text);
+        send(`🖥 Desk interrupt → “${preview(text)}”`);
+        return reply(res, { ok: true, message: dispatched ? 'starting now' : 'will interrupt at next step' });
+      }
+      const { dispatched, position } = pilot.pushInstruction(text);
+      // When dispatched, the parked /turn-ended sends "Working on it…" itself.
+      send(`🖥 Desk instruction → “${preview(text)}”`);
+      return reply(res, { ok: true, message: dispatched ? 'dispatched' : `queued (#${position})` });
+    }
+    return reply(res, { ok: false, message: `unknown action: ${action || '(none)'}` });
   }
 
   if (req.method === 'POST' && req.url === '/turn-ended') {
