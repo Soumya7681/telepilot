@@ -221,12 +221,17 @@ From your private chat with the bot:
 | `/status`  | Show whether control is on, the `cwd`, queued instructions, how long since the last turn, and whether a question is pending. |
 | `/ping`    | Check the daemon is alive (reports uptime, control state, last turn). No reply means the bridge is down. |
 | `/verbose` | Toggle a live feed of each tool Claude runs during a turn (off by default). |
+| `/manual`  | Stop auto-approving: undo any "Allow all &lt;Tool&gt;" choices so permissions are asked again. |
 | `/start`   | Show usage (alias of `/help`).                                              |
 | `/help`    | Show usage.                                                                 |
 
 Notes:
 - **Every question Claude raises is routed to Telegram.** Tool permissions arrive
-  as **Approve / Deny** buttons. Multiple-choice `AskUserQuestion` prompts arrive
+  as **Approve / Deny** buttons, plus an **✅ Allow all &lt;Tool&gt;** button that
+  approves this call and auto-approves every later call of that tool for the
+  session - the equivalent of the desk's "Yes, allow all edits during this
+  session", so you aren't asked for each edit. Send **`/manual`** to undo it.
+  Multiple-choice `AskUserQuestion` prompts arrive
   with **one button per option** (multi-question prompts are asked one at a time);
   you can tap an option or **type your own answer** as the free-text / "Other"
   choice. Your answer is fed straight back to Claude, so nothing ever waits at the
