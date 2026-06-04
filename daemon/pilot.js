@@ -19,22 +19,54 @@ class Pilot {
     // only becomes piloted when launched with autostart, or when you send /begin
     // from Telegram. /stop turns it off again mid-session.
     this.engaged = false;
+    // Control is bound to exactly one session id. Only that session is piloted;
+    // every other Claude CLI (same plugin, same daemon) stays dormant.
+    this.boundSessionId = null;
+    this.armNext = false;       // /begin sent with no session yet: bind the next
+    this.knownSessions = new Map(); // sessionId -> { id, cwd }, recency-ordered
     this.questionWaiters = new Map(); // question id -> { resolve, state }
     this.questionSeq = 0;       // monotonic question request id
     this.pendingQuestion = null;// the AskUserQuestion currently awaiting your reply
   }
 
-  setSession(info) {
-    this.session = { id: info.session_id, cwd: info.cwd, line: 0 };
+  // A session announced itself (SessionStart). Record it, and bind remote control
+  // to it if it launched piloted (autostart) or you pre-armed with /begin. An
+  // ordinary session is just remembered (so /begin can target it) and never
+  // changes engagement or disturbs an already-bound session. Returns { bound }.
+  registerSession(info) {
+    const id = info && info.session_id;
+    if (!id) return { bound: false };
+    // Re-insert so iteration order tracks recency (newest last).
+    this.knownSessions.delete(id);
+    this.knownSessions.set(id, { id, cwd: info.cwd });
+    if (info.autostart || this.armNext) {
+      this.armNext = false;
+      this.bind(id, info.cwd);
+      return { bound: true };
+    }
+    return { bound: false };
+  }
+
+  // Bind remote control to one session. All hooks gate on this id.
+  bind(sessionId, cwd) {
+    this.engaged = true;
+    this.boundSessionId = sessionId;
+    const known = this.knownSessions.get(sessionId);
+    this.session = { id: sessionId, cwd: cwd || (known && known.cwd), line: 0 };
     this.stopRequested = false;
-    // Only the piloted launcher sets autostart; ordinary sessions stay off.
-    this.engaged = !!(info && info.autostart);
+  }
+
+  // Is this session the one remote control is bound to?
+  isBound(sessionId) {
+    return this.engaged && !!sessionId && this.boundSessionId === sessionId;
   }
 
   // /stop - release remote control. Questions and permissions revert to local
   // prompts and the session is allowed to stop at the next turn boundary.
   disengage() {
     this.engaged = false;
+    this.boundSessionId = null;
+    this.armNext = false;
     // Free any parked turn-ended long-poll so Claude stops promptly.
     let w;
     while ((w = this.waiters.shift())) w({ action: 'stop' });
@@ -46,16 +78,41 @@ class Pilot {
     this.permWaiters.clear();
   }
 
-  // /begin - start remote control. Takes effect at Claude's next turn boundary.
+  // /begin - start remote control. Bind to the most recently seen session if
+  // one exists; otherwise arm so the next session to register gets bound.
+  // Returns { armed: true } when waiting for a session, { armed: false } when
+  // bound immediately. Takes effect at that session's next turn boundary.
   engage() {
-    this.engaged = true;
+    let last = null;
+    for (const s of this.knownSessions.values()) last = s; // newest
+    if (last) {
+      this.bind(last.id, last.cwd);
+      return { armed: false };
+    }
+    this.armNext = true;
+    return { armed: true };
   }
 
-  // You sent an instruction from Telegram.
+  // You sent an instruction from Telegram. Returns { dispatched, position }:
+  // dispatched=true means Claude was parked and starts on it now; otherwise it
+  // was queued behind the current turn at 1-based `position`.
   pushInstruction(text) {
     const waiter = this.waiters.shift();
-    if (waiter) waiter({ action: 'continue', instruction: text });
-    else this.queue.push(text);
+    if (waiter) {
+      waiter({ action: 'continue', instruction: text });
+      return { dispatched: true, position: 0 };
+    }
+    this.queue.push(text);
+    return { dispatched: false, position: this.queue.length };
+  }
+
+  // You sent /clear - drop all queued-but-not-yet-run instructions. Does not
+  // touch the current turn or any pending question/permission. Returns the
+  // number of instructions discarded.
+  clearQueue() {
+    const n = this.queue.length;
+    this.queue = [];
+    return n;
   }
 
   // You sent /done - let the session stop at the next turn boundary.
