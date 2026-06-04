@@ -47,14 +47,41 @@ syncState();
 // refine it the first time you message the bot.
 let chatId = config.allowedUserId;
 
+// Liveness markers, surfaced by /ping and /status so you can tell whether the
+// bridge is alive and how long since it last heard from the session. (When the
+// daemon is down, /ping simply gets no reply - that silence is the signal.)
+const startedAt = Date.now();
+let lastTurnAt = null;
+
 const MAX_MSG = 4000;
 
+// A turn reply is the one message we must not lose silently, so deliveries
+// retry a couple of times before giving up rather than dropping on the first
+// transient Telegram error.
+function deliver(text, opts, attempt) {
+  attempt = attempt || 0;
+  return bot.sendMessage(chatId, text, opts || {}).catch((e) => {
+    if (attempt < 2) {
+      setTimeout(() => deliver(text, opts, attempt + 1), 500 * (attempt + 1));
+    } else {
+      console.error('[telegram] send failed after retries:', e.message);
+    }
+  });
+}
+
 function send(text) {
-  for (let i = 0; i < text.length; i += MAX_MSG) {
-    bot.sendMessage(chatId, text.slice(i, i + MAX_MSG)).catch((e) => {
-      console.error('[telegram] send failed:', e.message);
-    });
-  }
+  for (let i = 0; i < text.length; i += MAX_MSG) deliver(text.slice(i, i + MAX_MSG));
+}
+
+// Human-readable "2m 5s" style duration from a millisecond span.
+function humanDuration(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return rem ? `${m}m ${rem}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
 }
 
 // ---------- Quick-reply shortcuts ----------
@@ -91,7 +118,7 @@ function sendReply(text) {
   if (!chunks.length) chunks.push('');
   chunks.forEach((chunk, idx) => {
     const opts = idx === chunks.length - 1 ? { reply_markup: quickReplyKeyboard() } : {};
-    bot.sendMessage(chatId, chunk, opts).catch((e) => console.error('[telegram] send failed:', e.message));
+    deliver(chunk, opts);
   });
 }
 
@@ -133,11 +160,21 @@ bot.on('message', (msg) => {
       '          and the session stops at the next turn)\n' +
       '/done   - let the session finish and stop\n' +
       '/clear  - drop all queued instructions (the current turn still finishes)\n' +
-      '/status - show control + session state\n\n' +
+      '/status - show control + session state\n' +
+      '/ping   - check the daemon is alive (no reply = bridge is down)\n\n' +
       'While control is on: send any text as Claude\'s next instruction, or tap a ' +
       'quick-reply button under each reply. You\'ll see “▶️ Working on it…” and a ' +
       'typing cue while Claude runs, then its reply. When Claude asks a question, ' +
       'tap an option or type your own answer.'
+    );
+  }
+
+  if (cmd === '/ping') {
+    const last = lastTurnAt ? `${humanDuration(Date.now() - lastTurnAt)} ago` : 'no turns yet';
+    return void send(
+      `🏓 pong - daemon up ${humanDuration(Date.now() - startedAt)}.\n` +
+      `control: ${pilot.engaged ? 'ON' : (pilot.armNext ? 'ARMED' : 'OFF')}\n` +
+      `last turn: ${last}`
     );
   }
 
@@ -147,12 +184,13 @@ bot.on('message', (msg) => {
       ? '🟢 Remote control ON'
       : (pilot.armNext ? '🟠 Remote control ARMED (waiting for a session)' : '🟡 Remote control OFF');
     const known = pilot.knownSessions.size;
+    const lastLine = `\nlast turn: ${lastTurnAt ? `${humanDuration(Date.now() - lastTurnAt)} ago` : 'none yet'}`;
     return void send(
       pilot.engaged && s
         ? `${head}\nbound session: ${String(s.id).slice(0, 8)}…\ncwd: ${s.cwd}\n` +
-          `known sessions: ${known}\nqueued instructions: ${pilot.pendingCount()}` +
+          `known sessions: ${known}\nqueued instructions: ${pilot.pendingCount()}` + lastLine +
           (pilot.pendingQuestion ? '\n❓ A question is awaiting your reply.' : '')
-        : `${head}\nknown sessions: ${known}` +
+        : `${head}\nknown sessions: ${known}` + lastLine +
           (known ? '' : '\n⚪ No session has registered yet. Launch one at the desk.')
     );
   }
@@ -414,6 +452,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && req.url === '/turn-ended') {
+    lastTurnAt = Date.now();
     // Always remember the session that just produced a turn - this keeps the
     // known-session map current and is what makes a daemon restart recoverable.
     pilot.touchSession(body.session_id, body.cwd);
@@ -475,6 +514,12 @@ server.listen(config.port, config.bindHost, () => {
   console.log(`🔒 Restricted to User ID: ${config.allowedUserId}`);
   console.log(`🌉 Bridge listening on http://${config.bindHost}:${config.port}`);
   console.log(`⏱️  Long-poll: ${Math.round(config.pollMs / 1000)}s  |  relay tools: ${config.relayTools}`);
+  // Tell Telegram the bridge is up - so after a crash or restart you get a clear
+  // "online" signal instead of wondering whether messages will get through.
+  const where = pilot.engaged && pilot.session
+    ? ` Still bound to ${String(pilot.boundSessionId).slice(0, 8)}… (${pilot.session.cwd || 'unknown dir'}).`
+    : (pilot.armNext ? ' Armed - the next session to take a turn will be piloted.' : '');
+  send(`🟢 Claude Pilot daemon online.${where}`);
 });
 
 function shutdown() {
