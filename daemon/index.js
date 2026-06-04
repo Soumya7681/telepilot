@@ -63,6 +63,10 @@ let lastTurnAt = null;
 const promotions = new Map(); // id -> instruction text
 let promoSeq = 0;
 
+// Tool name behind each open permission prompt, so the "Allow all" button knows
+// which tool to auto-approve from then on.
+const permMeta = new Map(); // permission id -> tool name
+
 const MAX_MSG = 4000;
 
 // A turn reply is the one message we must not lose silently, so deliveries
@@ -184,7 +188,10 @@ bot.on('message', (msg) => {
       '/clear  - drop all queued instructions (the current turn still finishes)\n' +
       '/status - show control + session state\n' +
       '/ping   - check the daemon is alive (no reply = bridge is down)\n' +
-      '/verbose- toggle a live feed of each tool Claude runs during a turn\n\n' +
+      '/verbose- toggle a live feed of each tool Claude runs during a turn\n' +
+      '/manual - stop auto-approving (undo any "Allow all" choices)\n\n' +
+      'On a permission prompt, "✅ Allow all <Tool>" approves this and every later ' +
+      'call of that tool this session, so you aren\'t asked for each one.\n\n' +
       'While control is on: send any text as Claude\'s next instruction, or tap a ' +
       'quick-reply button under each reply. You\'ll see “▶️ Working on it…” and a ' +
       'typing cue while Claude runs, then its reply. When Claude asks a question, ' +
@@ -211,6 +218,15 @@ bot.on('message', (msg) => {
     );
   }
 
+  if (cmd === '/manual') {
+    const n = pilot.clearAutoApprove();
+    return void send(
+      n > 0
+        ? `🔐 Cleared "allow all" for ${n} tool${n === 1 ? '' : 's'}. I'll ask before each call again.`
+        : '🔐 No "allow all" rules were set.'
+    );
+  }
+
   if (cmd === '/status') {
     const s = pilot.session;
     const head = pilot.engaged
@@ -218,10 +234,13 @@ bot.on('message', (msg) => {
       : (pilot.armNext ? '🟠 Remote control ARMED (waiting for a session)' : '🟡 Remote control OFF');
     const known = pilot.knownSessions.size;
     const lastLine = `\nlast turn: ${lastTurnAt ? `${humanDuration(Date.now() - lastTurnAt)} ago` : 'none yet'}`;
+    const autoLine = pilot.autoApproveTools.size
+      ? `\nallow-all: ${Array.from(pilot.autoApproveTools).join(', ')}`
+      : '';
     return void send(
       pilot.engaged && s
         ? `${head}\nbound session: ${String(s.id).slice(0, 8)}…\ncwd: ${s.cwd}\n` +
-          `known sessions: ${known}\nqueued instructions: ${pilot.pendingCount()}` + lastLine +
+          `known sessions: ${known}\nqueued instructions: ${pilot.pendingCount()}` + lastLine + autoLine +
           (pilot.pendingQuestion ? '\n❓ A question is awaiting your reply.' : '')
         : `${head}\nknown sessions: ${known}` + lastLine +
           (known ? '' : '\n⚪ No session has registered yet. Launch one at the desk.')
@@ -361,14 +380,20 @@ function interruptReason(text) {
 
 function sendPermissionPrompt(id, body) {
   const tool = body.tool_name || 'unknown';
+  permMeta.set(id, tool);
   const text =
     `🔐 Permission request\nTool: ${tool}\n\n${summarizeInput(tool, body.tool_input)}\n\nAllow this?`;
   bot.sendMessage(chatId, text, {
     reply_markup: {
-      inline_keyboard: [[
-        { text: '✅ Approve', callback_data: `perm:allow:${id}` },
-        { text: '❌ Deny', callback_data: `perm:deny:${id}` }
-      ]]
+      inline_keyboard: [
+        [
+          { text: '✅ Approve', callback_data: `perm:allow:${id}` },
+          { text: '❌ Deny', callback_data: `perm:deny:${id}` }
+        ],
+        // Like the desk's "allow all … this session": approve this and every
+        // later call of the same tool, so you stop being asked for each one.
+        [{ text: `✅ Allow all ${tool}`.slice(0, 60), callback_data: `perm:allowall:${id}` }]
+      ]
     }
   }).catch((e) => console.error('[telegram] perm prompt failed:', e.message));
 }
@@ -454,13 +479,20 @@ bot.on('callback_query', (q) => {
     return;
   }
 
-  // Permission decision (Approve / Deny).
-  const pm = /^perm:(allow|deny):(\d+)$/.exec(q.data || '');
+  // Permission decision (Approve / Deny / Allow all <tool>).
+  const pm = /^perm:(allow|deny|allowall):(\d+)$/.exec(q.data || '');
   if (pm) {
-    const decision = pm[1];
+    const choice = pm[1];
     const id = Number(pm[2]);
+    const tool = permMeta.get(id);
+    permMeta.delete(id);
+    // "Allow all" approves this one and auto-approves the tool from now on.
+    if (choice === 'allowall' && tool) pilot.allowAllTool(tool);
+    const decision = choice === 'deny' ? 'deny' : 'allow';
     const resolved = pilot.resolvePermission(id, decision);
-    const label = decision === 'allow' ? '✅ Approved' : '❌ Denied';
+    const label = choice === 'deny' ? '❌ Denied'
+      : choice === 'allowall' ? `✅ Allowing all ${tool || 'calls'} this session`
+      : '✅ Approved';
     bot.answerCallbackQuery(q.id, { text: resolved ? label : '⚠️ Request expired' }).catch(() => {});
     if (q.message) {
       bot.editMessageText(`${q.message.text}\n\n${resolved ? label : '⚠️ Expired (no longer waiting)'}`, {
@@ -545,6 +577,10 @@ const server = http.createServer(async (req, res) => {
     if (interrupt) {
       send(`⏸ Interrupting now → “${interrupt.replace(/\s+/g, ' ').trim().slice(0, 80)}”`);
       return reply(res, { decision: 'deny', reason: interruptReason(interrupt) });
+    }
+    // "Allow all" was chosen earlier for this tool: approve without prompting.
+    if (pilot.isAutoApproved(body.tool_name)) {
+      return reply(res, { decision: 'allow', reason: `Auto-approved (${body.tool_name}, allow-all).` });
     }
     const { id, promise } = pilot.createPermission(config.permPollMs);
     sendPermissionPrompt(id, body);

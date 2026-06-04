@@ -15,6 +15,10 @@ class Pilot {
     this.expectHeartbeatAck = false; // skip relaying the next (idle) ack
     this.permWaiters = new Map(); // permission id -> resolver
     this.permSeq = 0;           // monotonic permission request id
+    // Tools you chose to "allow all" for from a Telegram permission prompt:
+    // future requests for these are auto-approved without pestering you again.
+    // Session-scoped - cleared when control is released or rebinds.
+    this.autoApproveTools = new Set();
     // Remote control is OFF until you start it. It never auto-engages: a session
     // only becomes piloted when launched with autostart, or when you send /begin
     // from Telegram. /stop turns it off again mid-session.
@@ -65,6 +69,7 @@ class Pilot {
     const known = this.knownSessions.get(sessionId);
     this.session = { id: sessionId, cwd: cwd || (known && known.cwd), line: 0 };
     this.stopRequested = false;
+    this.autoApproveTools.clear(); // a new session starts asking again
   }
 
   // Remember (or refresh) a session without binding it. Called on every turn of
@@ -90,6 +95,7 @@ class Pilot {
     this.boundSessionId = null;
     this.armNext = false;
     this.interrupt = null;
+    this.autoApproveTools.clear();
     // Free any parked turn-ended long-poll so Claude stops promptly.
     let w;
     while ((w = this.waiters.shift())) w({ action: 'stop' });
@@ -264,6 +270,21 @@ class Pilot {
       });
     });
     return { id, promise };
+  }
+
+  // Remember to auto-approve every future request for this tool (the "allow all"
+  // button). isAutoApproved is checked before prompting; clearAutoApprove (the
+  // /manual command) reverts to asking and returns how many tools were cleared.
+  allowAllTool(tool) {
+    if (tool) this.autoApproveTools.add(tool);
+  }
+  isAutoApproved(tool) {
+    return !!tool && this.autoApproveTools.has(tool);
+  }
+  clearAutoApprove() {
+    const n = this.autoApproveTools.size;
+    this.autoApproveTools.clear();
+    return n;
   }
 
   // An Approve / Deny button was tapped. Returns true if a waiter was resolved.
