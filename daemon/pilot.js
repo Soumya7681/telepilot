@@ -23,6 +23,9 @@ class Pilot {
     // every other Claude CLI (same plugin, same daemon) stays dormant.
     this.boundSessionId = null;
     this.armNext = false;       // /begin sent with no session yet: bind the next
+    // Live progress feed: when on, each tool the bound session runs is relayed
+    // to Telegram as a one-line summary. Toggled with /verbose, persisted.
+    this.verbose = false;
     this.knownSessions = new Map(); // sessionId -> { id, cwd }, recency-ordered
     this.questionWaiters = new Map(); // question id -> { resolve, state }
     this.questionSeq = 0;       // monotonic question request id
@@ -120,6 +123,7 @@ class Pilot {
       engaged: this.engaged,
       boundSessionId: this.boundSessionId,
       armNext: this.armNext,
+      verbose: this.verbose,
       knownSessions: Array.from(this.knownSessions.values())
     };
   }
@@ -137,6 +141,7 @@ class Pilot {
     this.engaged = !!s.engaged;
     this.boundSessionId = s.boundSessionId || null;
     this.armNext = !!s.armNext;
+    if (typeof s.verbose === 'boolean') this.verbose = s.verbose;
     if (this.engaged && this.boundSessionId) {
       const known = this.knownSessions.get(this.boundSessionId);
       this.session = { id: this.boundSessionId, cwd: known && known.cwd, line: 0 };

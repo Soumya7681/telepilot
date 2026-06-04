@@ -218,6 +218,7 @@ From your private chat with the bot:
 | `/clear`   | Drop all queued-but-not-yet-run instructions (alias: `/clearqueue`). The current turn and any pending question/permission are untouched. |
 | `/status`  | Show whether control is on, the `cwd`, queued instructions, how long since the last turn, and whether a question is pending. |
 | `/ping`    | Check the daemon is alive (reports uptime, control state, last turn). No reply means the bridge is down. |
+| `/verbose` | Toggle a live feed of each tool Claude runs during a turn (off by default). |
 | `/start`   | Show usage (alias of `/help`).                                              |
 | `/help`    | Show usage.                                                                 |
 
@@ -254,7 +255,7 @@ Set in `.env` (loaded via `dotenv`):
 | `PILOT_PORT`         | no       | `8787`    | Localhost bridge port. If you change it, also export `PILOT_PORT` in the shell that launches Claude so the hooks reach the right port (the launcher does this for you). |
 | `PILOT_BIND`         | no       | `127.0.0.1` | Address the bridge binds to. Leave as loopback for native runs. Docker sets this to `0.0.0.0` so the published (loopback-only) port can reach it. |
 | `PILOT_POLL_MS`      | no       | `570000`  | How long the daemon parks a turn waiting for you (ms). Must stay safely under the 600s Stop-hook timeout so the daemon always answers first. |
-| `PILOT_RELAY_TOOLS`  | no       | `false`   | Relay the name of every tool Claude runs to Telegram (noisy). Set to `true` to enable. |
+| `PILOT_RELAY_TOOLS`  | no       | `false`   | Initial state of the live progress feed (each tool relayed to Telegram, noisy). Toggle at runtime with `/verbose`; that choice is remembered. |
 
 The daemon exits immediately if `TELEGRAM_BOT_TOKEN` is missing or
 `ALLOWED_USER_ID` is not a valid integer.
@@ -267,7 +268,7 @@ All endpoints are `POST` and accept/return JSON.
 | Endpoint          | Called by            | Behavior                                                                                      |
 |-------------------|----------------------|-----------------------------------------------------------------------------------------------|
 | `/session-start`  | `session-start.js`   | Registers the active session (`session_id`, `cwd`) and sends the "session is live" Telegram message. Returns `{ ok: true }`. |
-| `/tool`           | `post-tool.js`       | If `PILOT_RELAY_TOOLS=true`, relays `🔧 <tool_name>` to Telegram. Returns `{ ok: true }`.      |
+| `/tool`           | `post-tool.js`       | When the live feed (`/verbose`) is on, relays a one-line summary of the tool (e.g. `💻 npm test`, `📝 Edit src/app.js`) to Telegram. Returns `{ ok: true }`. |
 | `/turn-ended`     | `stop.js`            | Relays Claude's newest reply, then long-polls for your next instruction. Returns one of: `{ action: "continue", instruction }`, `{ action: "stop" }`, or `{ action: "wait" }`. |
 
 ## The hooks
