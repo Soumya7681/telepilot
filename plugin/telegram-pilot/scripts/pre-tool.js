@@ -22,7 +22,7 @@
  *  - daemon unreachable / timeout -> emit `ask` (Claude's normal local prompt).
  *  - remote control released mid-flight -> daemon replies disengaged -> emit `ask`.
  */
-const { post, readStdin, isEngaged } = require('./lib');
+const { post, readStdin, isEngagedFor } = require('./lib');
 
 function emit(decision, reason) {
   process.stdout.write(JSON.stringify({
@@ -38,7 +38,7 @@ async function handleQuestion(payload) {
   let result;
   try {
     const input = payload.tool_input || {};
-    result = await post('/question', { questions: input.questions, cwd: payload.cwd }, 595000);
+    result = await post('/question', { questions: input.questions, cwd: payload.cwd, session_id: payload.session_id }, 595000);
   } catch (e) {
     emit('ask', `telegram-pilot daemon unreachable: ${e.message}`);
     return;
@@ -60,7 +60,8 @@ async function handlePermission(payload) {
     result = await post('/permission', {
       tool_name: payload.tool_name,
       tool_input: payload.tool_input,
-      cwd: payload.cwd
+      cwd: payload.cwd,
+      session_id: payload.session_id
     }, 595000);
   } catch (e) {
     // Daemon down: defer to Claude's own permission flow rather than guess.
@@ -78,10 +79,11 @@ async function handlePermission(payload) {
 }
 
 (async () => {
-  // Off by default: stay invisible and let Claude's normal flow handle it.
-  if (!isEngaged()) process.exit(0);
-
+  // Off by default, and only for the session remote control is bound to. Any
+  // other Claude CLI session keeps its normal local prompts - no daemon calls.
   const payload = await readStdin();
+  if (!isEngagedFor(payload.session_id)) process.exit(0);
+
   if (payload.tool_name === 'AskUserQuestion') {
     await handleQuestion(payload);
   } else {

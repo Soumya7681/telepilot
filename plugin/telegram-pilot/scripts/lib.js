@@ -13,14 +13,24 @@ const PORT = process.env.PILOT_PORT || 8787;
 const STATE_FILE = process.env.PILOT_STATE_FILE ||
   path.join(os.homedir(), '.claude', 'telegram-pilot-state.json');
 
-// Is remote control currently on? Defaults to false (off) when the state file
-// is missing or unreadable, so the hooks stay dormant until you start control.
-function isEngaged() {
+// Read the shared state file: { engaged, sessionId }. Returns {} when missing
+// or unreadable, so the hooks stay dormant by default.
+function pilotState() {
   try {
-    return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')).engaged === true;
+    return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {};
   } catch (_) {
-    return false;
+    return {};
   }
+}
+
+// Is remote control on AND bound to *this* session? Control is scoped to a
+// single session id, so only the activated session is piloted - every other
+// Claude CLI on this machine (same plugin, same daemon) stays dormant and
+// behaves normally. Defaults to false when the file is missing/unreadable or
+// the session id does not match.
+function isEngagedFor(sessionId) {
+  const s = pilotState();
+  return s.engaged === true && !!sessionId && s.sessionId === sessionId;
 }
 
 // POST JSON to the local pilot daemon. Resolves with the parsed JSON response,
@@ -63,4 +73,4 @@ function readStdin() {
   });
 }
 
-module.exports = { post, readStdin, isEngaged, PORT, STATE_FILE };
+module.exports = { post, readStdin, pilotState, isEngagedFor, PORT, STATE_FILE };

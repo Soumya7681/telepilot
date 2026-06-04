@@ -12,7 +12,10 @@ const pilot = new Pilot();
 // after every toggle so the hooks (separate processes) see the change at once.
 function syncState() {
   try {
-    fs.writeFileSync(config.stateFile, JSON.stringify({ engaged: pilot.engaged }));
+    fs.writeFileSync(config.stateFile, JSON.stringify({
+      engaged: pilot.engaged,
+      sessionId: pilot.boundSessionId
+    }));
   } catch (e) {
     console.error('[pilot] could not write state file:', e.message);
   }
@@ -32,6 +35,57 @@ function send(text) {
       console.error('[telegram] send failed:', e.message);
     });
   }
+}
+
+// ---------- Quick-reply shortcuts ----------
+// Tappable common instructions attached to every turn reply, so you can drive
+// the session from your phone without typing. `stop` maps to /done; the rest
+// are pushed as ordinary instructions.
+const QUICK_REPLIES = [
+  { label: '▶️ Continue', text: 'Continue.' },
+  { label: '🧪 Run tests', text: 'Run the tests and report the results.' },
+  { label: '📝 Show diff', text: 'Show me the current git diff.' },
+  { label: '💾 Commit', text: 'Commit the changes with a simple message.' },
+  { label: '✅ Done', stop: true }
+];
+
+function quickReplyKeyboard() {
+  const rows = [];
+  // Two shortcuts per row, with the trailing "Done" on its own row.
+  for (let i = 0; i < QUICK_REPLIES.length - 1; i += 2) {
+    rows.push(
+      QUICK_REPLIES.slice(i, i + 2).map((qr, j) => ({
+        text: qr.label,
+        callback_data: `qr:${i + j}`
+      }))
+    );
+  }
+  rows.push([{ text: QUICK_REPLIES[QUICK_REPLIES.length - 1].label, callback_data: `qr:${QUICK_REPLIES.length - 1}` }]);
+  return { inline_keyboard: rows };
+}
+
+// Relay a turn reply and attach the quick-reply buttons to the final chunk.
+function sendReply(text) {
+  const chunks = [];
+  for (let i = 0; i < text.length; i += MAX_MSG) chunks.push(text.slice(i, i + MAX_MSG));
+  if (!chunks.length) chunks.push('');
+  chunks.forEach((chunk, idx) => {
+    const opts = idx === chunks.length - 1 ? { reply_markup: quickReplyKeyboard() } : {};
+    bot.sendMessage(chatId, chunk, opts).catch((e) => console.error('[telegram] send failed:', e.message));
+  });
+}
+
+// ---------- "Working" indicator ----------
+// Telegram's typing action lasts only a few seconds, so we refresh it on an
+// interval while Claude works a turn, giving a live "Claude is typing…" cue.
+let workingTimer = null;
+function startWorking() {
+  stopWorking();
+  bot.sendChatAction(chatId, 'typing').catch(() => {});
+  workingTimer = setInterval(() => bot.sendChatAction(chatId, 'typing').catch(() => {}), 4000);
+}
+function stopWorking() {
+  if (workingTimer) { clearInterval(workingTimer); workingTimer = null; }
 }
 
 // ---------- Telegram side ----------
@@ -58,37 +112,47 @@ bot.on('message', (msg) => {
       '/stop   - stop remote control (questions/permissions go back to the desk,\n' +
       '          and the session stops at the next turn)\n' +
       '/done   - let the session finish and stop\n' +
+      '/clear  - drop all queued instructions (the current turn still finishes)\n' +
       '/status - show control + session state\n\n' +
-      'While control is on: send any text as Claude\'s next instruction, and when ' +
-      'Claude asks a question, tap an option or type your own answer.'
+      'While control is on: send any text as Claude\'s next instruction, or tap a ' +
+      'quick-reply button under each reply. You\'ll see “▶️ Working on it…” and a ' +
+      'typing cue while Claude runs, then its reply. When Claude asks a question, ' +
+      'tap an option or type your own answer.'
     );
   }
 
   if (cmd === '/status') {
     const s = pilot.session;
-    const head = pilot.engaged ? '🟢 Remote control ON' : '🟡 Remote control OFF';
+    const head = pilot.engaged
+      ? '🟢 Remote control ON'
+      : (pilot.armNext ? '🟠 Remote control ARMED (waiting for a session)' : '🟡 Remote control OFF');
+    const known = pilot.knownSessions.size;
     return void send(
-      s
-        ? `${head}\ncwd: ${s.cwd}\nqueued instructions: ${pilot.pendingCount()}` +
+      pilot.engaged && s
+        ? `${head}\nbound session: ${String(s.id).slice(0, 8)}…\ncwd: ${s.cwd}\n` +
+          `known sessions: ${known}\nqueued instructions: ${pilot.pendingCount()}` +
           (pilot.pendingQuestion ? '\n❓ A question is awaiting your reply.' : '')
-        : `${head}\n⚪ No active session yet. Launch one at the desk.`
+        : `${head}\nknown sessions: ${known}` +
+          (known ? '' : '\n⚪ No session has registered yet. Launch one at the desk.')
     );
   }
 
   if (cmd === '/begin' || cmd === '/resume') {
-    pilot.engage();
+    const { armed } = pilot.engage();
     syncState();
     return void send(
-      pilot.session
-        ? '🟢 Remote control started. It engages at Claude\'s next turn. If the ' +
-          'session is idle at the desk, run /start-remote there to kick it off.'
-        : '🟢 Remote control armed. Launch or continue a session at the desk and it ' +
-          'will be piloted from here.'
+      armed
+        ? '🟢 Remote control armed. Launch or continue a session at the desk and ' +
+          'that one session will be piloted from here.'
+        : `🟢 Remote control started for this session${pilot.session && pilot.session.cwd ? ` (${pilot.session.cwd})` : ''}. ` +
+          'It engages at Claude\'s next turn. Only this session is piloted; other ' +
+          'sessions stay normal. If it\'s idle at the desk, run /start-remote there.'
     );
   }
 
   if (cmd === '/stop') {
     pilot.disengage();
+    stopWorking();
     syncState();
     return void send(
       '🟡 Remote control stopped. Questions and permissions now show at the desk, ' +
@@ -96,8 +160,18 @@ bot.on('message', (msg) => {
     );
   }
 
+  if (cmd === '/clear' || cmd === '/clearqueue') {
+    const n = pilot.clearQueue();
+    return void send(
+      n > 0
+        ? `🧹 Cleared ${n} queued instruction${n === 1 ? '' : 's'}. The current turn (if any) still finishes.`
+        : '🧹 Queue is already empty.'
+    );
+  }
+
   if (cmd === '/done') {
     pilot.requestStop();
+    stopWorking();
     return void send('✅ The session will stop after the current turn.');
   }
 
@@ -110,8 +184,14 @@ bot.on('message', (msg) => {
   }
 
   // Anything else is the next instruction for Claude.
-  pilot.pushInstruction(text);
-  send('📨 Queued. Claude will pick it up at its next turn.');
+  const { dispatched, position } = pilot.pushInstruction(text);
+  // If Claude was parked, /turn-ended immediately follows with "▶️ Working on
+  // it…", so we stay quiet here to avoid a redundant ack.
+  if (dispatched) return;
+  if (!pilot.engaged) {
+    return void send(`📨 Saved (#${position}). Remote control is OFF - send /begin to run it.`);
+  }
+  send(`📨 Queued (#${position}). Claude will run it after the current turn.`);
 });
 
 // ---------- Permission prompts (PreToolUse hook) ----------
@@ -170,6 +250,35 @@ bot.on('callback_query', (q) => {
   const userId = q.from && q.from.id;
   if (userId !== config.allowedUserId) {
     return void bot.answerCallbackQuery(q.id, { text: '⛔ Unauthorized' }).catch(() => {});
+  }
+
+  // Quick-reply shortcut tap: qr:<index>.
+  const qrm = /^qr:(\d+)$/.exec(q.data || '');
+  if (qrm) {
+    const item = QUICK_REPLIES[Number(qrm[1])];
+    if (!item) return void bot.answerCallbackQuery(q.id).catch(() => {});
+    // A typed answer to a pending question would be ambiguous with a shortcut.
+    if (pilot.pendingQuestion) {
+      return void bot.answerCallbackQuery(q.id, { text: '❓ Answer the pending question first.' }).catch(() => {});
+    }
+    if (!pilot.engaged) {
+      return void bot.answerCallbackQuery(q.id, { text: 'Remote control is OFF - send /begin.' }).catch(() => {});
+    }
+    if (item.stop) {
+      pilot.requestStop();
+      bot.answerCallbackQuery(q.id, { text: '✅ Stopping after this turn' }).catch(() => {});
+    } else {
+      pilot.pushInstruction(item.text);
+      bot.answerCallbackQuery(q.id, { text: `Sent: ${item.label}` }).catch(() => {});
+    }
+    // Drop the buttons from the reply so the same shortcut can't fire twice.
+    if (q.message) {
+      bot.editMessageReplyMarkup({ inline_keyboard: [] }, {
+        chat_id: q.message.chat.id,
+        message_id: q.message.message_id
+      }).catch(() => {});
+    }
+    return;
   }
 
   // Permission decision (Approve / Deny).
@@ -238,21 +347,23 @@ const server = http.createServer(async (req, res) => {
   const body = await readBody(req);
 
   if (req.method === 'POST' && req.url === '/session-start') {
-    pilot.setSession(body); // engaged only if launched with autostart
+    // Record the session; bind only if it autostarted or you pre-armed /begin.
+    // Ordinary sessions are remembered but left dormant, never disturbing a
+    // session that is already bound.
+    const { bound } = pilot.registerSession(body);
     syncState();
-    console.log(`[pilot] session started: ${body.session_id} (${body.cwd}) engaged=${pilot.engaged}`);
-    // Only ping Telegram when this session is actually piloted, so ordinary
-    // local sessions don't spam you.
-    if (pilot.engaged) {
+    console.log(`[pilot] session registered: ${body.session_id} (${body.cwd}) bound=${bound}`);
+    // Only ping Telegram when this session actually became the piloted one.
+    if (bound) {
       send(`🟢 Piloted Claude session is live (${body.cwd || 'unknown dir'}).\nSend an instruction to begin.`);
     }
     return reply(res, { ok: true });
   }
 
   if (req.method === 'POST' && req.url === '/permission') {
-    // Off: let the desk handle it (the hook will emit 'ask').
-    if (!pilot.engaged) {
-      return reply(res, { decision: 'ask', reason: 'Remote control is off.' });
+    // Only the bound session is piloted; any other session handles it locally.
+    if (!pilot.isBound(body.session_id)) {
+      return reply(res, { decision: 'ask', reason: 'Remote control is off for this session.' });
     }
     const { id, promise } = pilot.createPermission(config.permPollMs);
     sendPermissionPrompt(id, body);
@@ -262,8 +373,8 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && req.url === '/question') {
     // body.questions is AskUserQuestion's tool_input.questions array.
-    if (!pilot.engaged) {
-      return reply(res, { disengaged: true, reason: 'Remote control is off.' });
+    if (!pilot.isBound(body.session_id)) {
+      return reply(res, { disengaged: true, reason: 'Remote control is off for this session.' });
     }
     const { promise, state } = pilot.createQuestion(body.questions, config.permPollMs);
     sendQuestionPrompt(state);
@@ -272,13 +383,20 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && req.url === '/tool') {
-    if (config.relayTools && body.tool_name) {
+    if (config.relayTools && body.tool_name && pilot.isBound(body.session_id)) {
       send(`🔧 ${body.tool_name}`);
     }
     return reply(res, { ok: true });
   }
 
   if (req.method === 'POST' && req.url === '/turn-ended') {
+    // Only the bound session drives the loop; any other session stops normally.
+    if (!pilot.isBound(body.session_id)) {
+      return reply(res, { action: 'stop' });
+    }
+    // A turn just finished, so stop the "working/typing" cue from the last one.
+    stopWorking();
+
     // 1. Relay what Claude just said (unless it was an idle heartbeat ack).
     if (pilot.session && body.transcript_path) {
       const { text, lineCount } = lastAssistantText(body.transcript_path, pilot.session.line);
@@ -287,13 +405,22 @@ const server = http.createServer(async (req, res) => {
         if (pilot.expectHeartbeatAck) {
           pilot.expectHeartbeatAck = false; // swallow the "(idle)" ack
         } else {
-          send(`🤖 ${text}`);
+          sendReply(`🤖 ${text}`);
         }
       }
     }
 
     // 2. Wait for your next instruction (long-poll).
     const result = await pilot.nextInstruction(config.pollMs);
+
+    // 3. When an instruction is picked up, confirm Claude is starting on it and
+    //    show a live typing cue until the next turn ends - so you never sit on a
+    //    silent "Queued" wondering whether anything is happening.
+    if (result.action === 'continue') {
+      const preview = (result.instruction || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      send(`▶️ Working on it…${preview ? `\n“${preview}”` : ''}`);
+      startWorking();
+    }
     return reply(res, result);
   }
 
@@ -309,6 +436,7 @@ server.listen(config.port, config.bindHost, () => {
 });
 
 function shutdown() {
+  stopWorking();
   try { server.close(); } catch (_) {}
   process.exit(0);
 }

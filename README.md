@@ -211,6 +211,7 @@ From your private chat with the bot:
 | `/begin`   | Start remote control. Takes effect at Claude's next turn (alias: `/resume`). |
 | `/stop`    | Stop remote control: questions and permissions go back to the desk, and the session stops at the next turn. |
 | `/done`    | Let the session finish and stop at the next turn boundary.                  |
+| `/clear`   | Drop all queued-but-not-yet-run instructions (alias: `/clearqueue`). The current turn and any pending question/permission are untouched. |
 | `/status`  | Show whether control is on, the `cwd`, queued instructions, and whether a question is pending. |
 | `/start`   | Show usage (alias of `/help`).                                              |
 | `/help`    | Show usage.                                                                 |
@@ -222,10 +223,20 @@ Notes:
   you can tap an option or **type your own answer** as the free-text / "Other"
   choice. Your answer is fed straight back to Claude, so nothing ever waits at the
   desk.
-- If you send an instruction while Claude is mid-turn, it is **queued** and
-  picked up at the next turn boundary (you get a "📨 Queued" acknowledgement).
+- **Quick-reply shortcuts.** Every turn reply carries tappable buttons -
+  **▶️ Continue**, **🧪 Run tests**, **📝 Show diff**, **💾 Commit**, **✅ Done** -
+  so you can drive the session from your phone without typing. Tapping one sends
+  that instruction (or, for Done, stops at the next turn); the buttons are then
+  cleared so a shortcut can't fire twice.
+- **Live progress, not a silent wait.** When Claude picks up your instruction you
+  get a **▶️ Working on it…** message (with a short preview of the instruction)
+  and a Telegram **typing…** cue that stays on until the turn finishes - so you
+  can tell Claude is actually running rather than parked. An instruction sent
+  while Claude is mid-turn is **queued** instead (you get a "📨 Queued (#N)"
+  acknowledgement) and picked up at the next turn boundary.
 - Claude's replies are pushed to you as `🤖 ...` messages after each turn.
-  Messages longer than ~4000 characters are split into multiple Telegram messages.
+  Messages longer than ~4000 characters are split into multiple Telegram messages
+  (the quick-reply buttons ride on the final chunk).
 
 ## Configuration
 
@@ -261,11 +272,19 @@ Each hook reads the event payload from stdin and POSTs to the daemon. All are
 best-effort: if the daemon is unreachable they fail open so the session is never
 trapped.
 
-**Off by default.** Every hook first reads the shared state file
-(`~/.claude/telegram-pilot-state.json`). While remote control is off the hooks
-exit immediately with no output and no daemon call, so the plugin is invisible
-and ordinary sessions behave normally. The daemon writes this file whenever you
+**Off by default, and scoped to one session.** Every hook first reads the shared
+state file (`~/.claude/telegram-pilot-state.json`), which records both whether
+control is `engaged` and the `sessionId` it is **bound** to. A hook engages only
+when control is on *and* the bound `sessionId` matches its own session. So even
+with the plugin installed user-wide, only the one activated session is piloted -
+every other Claude CLI on the machine exits the hooks immediately with no daemon
+call and behaves completely normally. The daemon writes this file whenever you
 start (`/begin`) or stop (`/stop`) control, or launch a piloted session.
+
+A session becomes the bound one when it is launched piloted (`PILOT_AUTOSTART=1`),
+or when you send `/begin` (which binds the most recently seen session, or arms
+the next one to start if none is running yet). Launching a piloted session, or
+sending `/begin` again, re-binds to that session.
 
 - **`PreToolUse`** (matcher `.*`) -> `pre-tool.js` (timeout 600s): the question
   gate. While control is on, it routes `AskUserQuestion` to Telegram as option
@@ -330,8 +349,12 @@ stdout, based on the daemon's `action`:
 - **Idle cost.** While you are idle, the session emits one tiny heartbeat turn per
   `PILOT_POLL_MS` window (~9.5 min by default) to stay controllable. Send `/done`
   when you are finished to stop cleanly.
-- **One session at a time.** The instruction queue and session state are not keyed
-  by session id; run a single piloted session per daemon for now.
+- **One piloted session at a time.** Remote control is bound to a single
+  `sessionId`, so only that session is piloted and other CLI sessions are left
+  alone. The instruction queue and turn state, however, are not multiplexed
+  across sessions, so the daemon drives one bound session at a time; `/begin` or
+  a new piloted launch re-binds to a different session rather than running two at
+  once.
 - **Claude only.** Hooks are a Claude Code feature; other agents would need their
   own equivalent.
 - **Permissions.** The launcher uses `--dangerously-skip-permissions` so Claude
