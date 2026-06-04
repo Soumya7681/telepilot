@@ -104,6 +104,7 @@ claude-pilot/
 │       ├── stop.js             Stop hook (the remote-control loop)
 │       └── post-tool.js        PostToolUse hook (optional tool relay)
 ├── bin/start-session.sh        launches a piloted claude session
+├── bin/pilot                   desk co-pilot CLI (drive the session from the terminal)
 ├── .claude-plugin/marketplace.json     marketplace entry for the plugin
 ├── settings.fallback.example.json      hooks for .claude/settings.json (no plugin dir)
 ├── Dockerfile                          containerized daemon image
@@ -245,6 +246,29 @@ Notes:
   Messages longer than ~4000 characters are split into multiple Telegram messages
   (the quick-reply buttons ride on the final chunk).
 
+## Desk co-pilot (`bin/pilot`)
+
+You can drive the same live session from the terminal while a phone is also
+connected - control from both sides. The `bin/pilot` CLI talks to the daemon over
+the local bridge and mirrors the Telegram commands; every action it sends is
+echoed to Telegram (as `🖥 Desk …`) so the two views stay in sync.
+
+```bash
+./bin/pilot "refactor the auth module"   # send an instruction
+./bin/pilot now "stop and run the tests" # interrupt the running turn
+./bin/pilot done                         # stop after the current turn
+./bin/pilot stop | begin | clear         # release / start / clear the queue
+./bin/pilot status | ping                # inspect state / liveness
+```
+
+It reads `PILOT_PORT` (default 8787) to find the daemon.
+
+> Note: while remote control is engaged, tool permissions and `AskUserQuestion`
+> prompts are still routed to **Telegram** (they are not simultaneously answerable
+> at the desk - a single `PreToolUse` decision can't both open the local picker and
+> wait on Telegram). The co-pilot CLI covers sending instructions and interrupts
+> and steering the loop from the keyboard.
+
 ## Configuration
 
 Set in `.env` (loaded via `dotenv`):
@@ -271,6 +295,7 @@ All endpoints are `POST` and accept/return JSON.
 | `/session-start`  | `session-start.js`   | Registers the active session (`session_id`, `cwd`) and sends the "session is live" Telegram message. Returns `{ ok: true }`. |
 | `/tool`           | `post-tool.js`       | When the live feed (`/verbose`) is on, relays a one-line summary of the tool (e.g. `💻 npm test`, `📝 Edit src/app.js`) to Telegram. Returns `{ ok: true }`. |
 | `/turn-ended`     | `stop.js`            | Relays Claude's newest reply, then long-polls for your next instruction. Returns one of: `{ action: "continue", instruction }`, `{ action: "stop" }`, or `{ action: "wait" }`. |
+| `/control`        | `bin/pilot` (desk)   | Applies a desk command (`instruct`, `now`, `begin`, `stop`, `done`, `clear`, `status`, `ping`) and echoes it to Telegram. Returns `{ ok, message }`. |
 
 ## The hooks
 
