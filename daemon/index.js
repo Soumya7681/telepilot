@@ -58,6 +58,11 @@ let chatId = config.allowedUserId;
 const startedAt = Date.now();
 let lastTurnAt = null;
 
+// Queued instructions you can promote to an interrupt by tapping a button.
+// callback_data can't carry arbitrary text, so we key the text by a small id.
+const promotions = new Map(); // id -> instruction text
+let promoSeq = 0;
+
 const MAX_MSG = 4000;
 
 // A turn reply is the one message we must not lose silently, so deliveries
@@ -164,6 +169,7 @@ bot.on('message', (msg) => {
       '/stop   - stop remote control (questions/permissions go back to the desk,\n' +
       '          and the session stops at the next turn)\n' +
       '/done   - let the session finish and stop\n' +
+      '/now <instruction> - interrupt the running turn and switch to it now\n' +
       '/clear  - drop all queued instructions (the current turn still finishes)\n' +
       '/status - show control + session state\n' +
       '/ping   - check the daemon is alive (no reply = bridge is down)\n' +
@@ -253,6 +259,24 @@ bot.on('message', (msg) => {
     return void send('✅ The session will stop after the current turn.');
   }
 
+  // /now <instruction> - interrupt the running turn and redirect Claude now,
+  // rather than queueing the instruction behind the current task.
+  if (cmd === '/now' || cmd.startsWith('/now ') || cmd.startsWith('/now\n')) {
+    const instruction = text.trim().slice(4).trim(); // strip the "/now" prefix
+    if (!instruction) {
+      return void send('Usage: /now <instruction> - interrupts the current task and redirects Claude.');
+    }
+    if (!pilot.engaged) {
+      return void send('Remote control is OFF - send /begin first.');
+    }
+    const { dispatched } = pilot.requestInterrupt(instruction);
+    return void send(
+      dispatched
+        ? '▶️ Nothing was running - starting on it now.'
+        : '⏸ Interrupt set - Claude switches at its next step (or when the turn ends).'
+    );
+  }
+
   // A pending AskUserQuestion takes priority: a typed reply is its answer (the
   // free-text / "Other" path), not a new instruction.
   if (pilot.pendingQuestion) {
@@ -269,7 +293,13 @@ bot.on('message', (msg) => {
   if (!pilot.engaged) {
     return void send(`📨 Saved (#${position}). Remote control is OFF - send /begin to run it.`);
   }
-  send(`📨 Queued (#${position}). Claude will run it after the current turn.`);
+  // Offer a one-tap promotion to an interrupt so you don't have to resend it
+  // with /now if you decide it shouldn't wait for the current turn.
+  const promoId = ++promoSeq;
+  promotions.set(promoId, text);
+  deliver(`📨 Queued (#${position}). Claude will run it after the current turn.`, {
+    reply_markup: { inline_keyboard: [[{ text: '⏸ Run now (interrupt)', callback_data: `now:${promoId}` }]] }
+  });
 });
 
 // ---------- Permission prompts (PreToolUse hook) ----------
@@ -307,6 +337,15 @@ function toolSummary(tool, input) {
   } catch (_) {
     return `🔧 ${tool}`;
   }
+}
+
+// The deny reason fed to Claude when an interrupt fires: stop the old task and
+// pick up the new instruction. Worded firmly so Claude abandons the in-flight
+// plan rather than retrying the denied tool.
+function interruptReason(text) {
+  return '[telegram-pilot] The user interrupted from Telegram. Stop the current ' +
+    'task now: do NOT run this tool or continue the previous work. New instruction:\n' +
+    text + '\n\nBriefly acknowledge, then work on this instead.';
 }
 
 function sendPermissionPrompt(id, body) {
@@ -350,6 +389,29 @@ bot.on('callback_query', (q) => {
   const userId = q.from && q.from.id;
   if (userId !== config.allowedUserId) {
     return void bot.answerCallbackQuery(q.id, { text: '⛔ Unauthorized' }).catch(() => {});
+  }
+
+  // Promote a queued instruction to an interrupt: now:<id>.
+  const nowm = /^now:(\d+)$/.exec(q.data || '');
+  if (nowm) {
+    const instruction = promotions.get(Number(nowm[1]));
+    promotions.delete(Number(nowm[1]));
+    // Only interrupt if it's still queued; if it already ran, do nothing so it
+    // can't run a second time.
+    const stillQueued = instruction && pilot.removeQueued(instruction);
+    if (!stillQueued) {
+      bot.answerCallbackQuery(q.id, { text: '⚠️ Already ran or cleared' }).catch(() => {});
+    } else {
+      pilot.requestInterrupt(instruction);
+      bot.answerCallbackQuery(q.id, { text: '⏸ Interrupting…' }).catch(() => {});
+    }
+    if (q.message) {
+      bot.editMessageReplyMarkup({ inline_keyboard: [] }, {
+        chat_id: q.message.chat.id,
+        message_id: q.message.message_id
+      }).catch(() => {});
+    }
+    return;
   }
 
   // Quick-reply shortcut tap: qr:<index>.
@@ -464,6 +526,14 @@ const server = http.createServer(async (req, res) => {
     // Only the bound session is piloted; any other session handles it locally.
     if (!pilot.isBound(body.session_id)) {
       return reply(res, { decision: 'ask', reason: 'Remote control is off for this session.' });
+    }
+    // Interrupt checkpoint: if you sent /now while this turn was running, deny
+    // the in-flight tool and hand Claude the new instruction so it switches
+    // immediately instead of finishing the old task.
+    const interrupt = pilot.takeInterrupt();
+    if (interrupt) {
+      send(`⏸ Interrupting now → “${interrupt.replace(/\s+/g, ' ').trim().slice(0, 80)}”`);
+      return reply(res, { decision: 'deny', reason: interruptReason(interrupt) });
     }
     const { id, promise } = pilot.createPermission(config.permPollMs);
     sendPermissionPrompt(id, body);
