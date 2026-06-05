@@ -87,6 +87,10 @@ function send(text) {
   for (let i = 0; i < text.length; i += MAX_MSG) deliver(text.slice(i, i + MAX_MSG));
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 // Human-readable "2m 5s" style duration from a millisecond span.
 function humanDuration(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -689,14 +693,23 @@ const server = http.createServer(async (req, res) => {
     stopWorking();
 
     // 1. Relay what Claude just said (unless it was an idle heartbeat ack).
+    //    The Stop hook can fire just before Claude's final message is flushed to
+    //    the transcript, so reading immediately would relay the PREVIOUS turn's
+    //    reply (one behind). Poll briefly until new assistant text appears past
+    //    our cursor, then relay the newest, so the latest reply is what is sent.
     if (pilot.session && body.transcript_path) {
-      const { text, lineCount } = lastAssistantText(body.transcript_path, pilot.session.line);
-      pilot.session.line = lineCount;
-      if (text) {
+      let res1 = lastAssistantText(body.transcript_path, pilot.session.line);
+      const deadline = Date.now() + 2500;
+      while (!res1.text && Date.now() < deadline) {
+        await sleep(120);
+        res1 = lastAssistantText(body.transcript_path, pilot.session.line);
+      }
+      pilot.session.line = res1.lineCount;
+      if (res1.text) {
         if (pilot.expectHeartbeatAck) {
           pilot.expectHeartbeatAck = false; // swallow the "(idle)" ack
         } else {
-          sendReply(`🤖 ${text}`);
+          sendReply(`🤖 ${res1.text}`);
         }
       }
     }
