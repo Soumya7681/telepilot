@@ -3,7 +3,7 @@ const fs = require('fs');
 const TelegramBot = require('node-telegram-bot-api');
 const config = require('./config');
 const Pilot = require('./pilot');
-const { lastAssistantText } = require('./transcript');
+const { lastAssistantText, resolveTranscriptPath } = require('./transcript');
 
 const bot = new TelegramBot(config.token, { polling: true });
 const pilot = new Pilot();
@@ -89,6 +89,25 @@ function send(text) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// The Stop hook can fire before Claude's final message is flushed to the
+// transcript, so reading immediately risks the previous turn's text (one behind)
+// or, if the flush is slow, nothing at all. Wait until the file stops growing
+// (stable for ~400ms) up to a generous deadline, then read the newest reply.
+async function readStableTranscript(transcriptPath, sinceLine) {
+  const resolved = resolveTranscriptPath(transcriptPath);
+  let lastSize = -1;
+  let stableSince = Date.now();
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    let size = -1;
+    try { size = fs.statSync(resolved).size; } catch (_) {}
+    if (size !== lastSize) { lastSize = size; stableSince = Date.now(); }
+    else if (Date.now() - stableSince >= 400) break;
+    await sleep(120);
+  }
+  return lastAssistantText(transcriptPath, sinceLine);
 }
 
 // Human-readable "2m 5s" style duration from a millisecond span.
@@ -693,23 +712,18 @@ const server = http.createServer(async (req, res) => {
     stopWorking();
 
     // 1. Relay what Claude just said (unless it was an idle heartbeat ack).
-    //    The Stop hook can fire just before Claude's final message is flushed to
-    //    the transcript, so reading immediately would relay the PREVIOUS turn's
-    //    reply (one behind). Poll briefly until new assistant text appears past
-    //    our cursor, then relay the newest, so the latest reply is what is sent.
+    //    Wait for the transcript to settle, then take the newest reply. A dedup
+    //    guard (lastRelayed) means we never re-send the same text or silently
+    //    drop one even when the cursor is uncertain (e.g. right after a restart).
     if (pilot.session && body.transcript_path) {
-      let res1 = lastAssistantText(body.transcript_path, pilot.session.line);
-      const deadline = Date.now() + 2500;
-      while (!res1.text && Date.now() < deadline) {
-        await sleep(120);
-        res1 = lastAssistantText(body.transcript_path, pilot.session.line);
-      }
-      pilot.session.line = res1.lineCount;
-      if (res1.text) {
+      const r = await readStableTranscript(body.transcript_path, pilot.session.line);
+      pilot.session.line = r.lineCount;
+      if (r.text && r.text !== pilot.lastRelayed) {
+        pilot.lastRelayed = r.text;
         if (pilot.expectHeartbeatAck) {
           pilot.expectHeartbeatAck = false; // swallow the "(idle)" ack
         } else {
-          sendReply(`🤖 ${res1.text}`);
+          sendReply(`🤖 ${r.text}`);
         }
       }
     }

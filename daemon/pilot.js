@@ -13,6 +13,7 @@ class Pilot {
     this.stopRequested = false; // /done was sent
     this.session = null;        // { id, cwd, line } for the active session
     this.expectHeartbeatAck = false; // skip relaying the next (idle) ack
+    this.lastRelayed = null;    // text of the last reply relayed, to dedup sends
     this.permWaiters = new Map(); // permission id -> resolver
     this.permSeq = 0;           // monotonic permission request id
     // Tools you chose to "allow all" for from a Telegram permission prompt:
