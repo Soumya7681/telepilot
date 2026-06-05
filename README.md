@@ -18,7 +18,9 @@ next task, so the *same* session keeps going under your remote control.
 - [Repository layout](#repository-layout)
 - [Requirements](#requirements)
 - [Setup](#setup)
+- [Starting and stopping remote control](#starting-and-stopping-remote-control)
 - [Telegram commands](#telegram-commands)
+- [Desk co-pilot (`bin/pilot`)](#desk-co-pilot-binpilot)
 - [Configuration](#configuration)
 - [The HTTP bridge](#the-http-bridge-internal-api)
 - [The hooks](#the-hooks)
@@ -37,15 +39,16 @@ next task, so the *same* session keeps going under your remote control.
           ▼                        │
   ┌──────────────────────────────────────────┐
   │  Pilot daemon (daemon/index.js)            │  one process, started once
-  │   • Telegram bot (long-polling)            │   • instruction queue
-  │   • HTTP bridge on 127.0.0.1:8787          │   • POST /session-start
-  └──────────────────────────────────────────┘   • POST /turn-ended (long-poll)
-          ▲                         ▲              • POST /tool
+  │   • Telegram bot (long-polling)            │   • instruction queue + state
+  │   • HTTP bridge on 127.0.0.1:8787          │   • /session-start /turn-ended
+  └──────────────────────────────────────────┘   • /permission /question /tool
+          ▲                         ▲              • /control (desk co-pilot)
    hook POSTs (localhost)           │
           │                         │
   ┌──────────────────────────────────────────┐
   │  claude session + telegram-pilot plugin    │  the real CLI
-  │   hooks: SessionStart, Stop, PostToolUse   │
+  │   hooks: SessionStart PreToolUse Stop      │
+  │          PostToolUse                       │
   └──────────────────────────────────────────┘
 ```
 
@@ -55,8 +58,9 @@ Two processes, talking over localhost:
   bot and a tiny HTTP server bound to `127.0.0.1`. The HTTP side is only ever
   called by the plugin's hooks on the same machine.
 - **The piloted Claude session** is an ordinary `claude` process with the
-  `telegram-pilot` plugin loaded. The plugin registers three lifecycle hooks
-  that POST to the daemon at key moments.
+  `telegram-pilot` plugin loaded. The plugin registers four lifecycle hooks
+  (`SessionStart`, `PreToolUse`, `Stop`, `PostToolUse`) that POST to the daemon
+  at key moments.
 
 There is no shared memory and no terminal scraping. The only coupling is the
 localhost HTTP bridge plus the JSONL transcript file that Claude Code already
@@ -97,12 +101,14 @@ claude-pilot/
 │   └── transcript.js   pulls Claude's latest reply from the JSONL transcript
 ├── plugin/telegram-pilot/
 │   ├── .claude-plugin/plugin.json   plugin manifest
-│   ├── hooks/hooks.json             registers SessionStart, Stop, PostToolUse
+│   ├── hooks/hooks.json             registers SessionStart, PreToolUse, Stop, PostToolUse
+│   ├── commands/start-remote.md     /start-remote command (force a turn to engage)
 │   └── scripts/
-│       ├── lib.js              shared: post() to daemon, readStdin()
+│       ├── lib.js              shared: post() to daemon, readStdin(), state checks
 │       ├── session-start.js    SessionStart hook
+│       ├── pre-tool.js         PreToolUse hook (permission + question gate)
 │       ├── stop.js             Stop hook (the remote-control loop)
-│       └── post-tool.js        PostToolUse hook (optional tool relay)
+│       └── post-tool.js        PostToolUse hook (live tool feed, /verbose)
 ├── bin/start-session.sh        launches a piloted claude session
 ├── bin/pilot                   desk co-pilot CLI (drive the session from the terminal)
 ├── .claude-plugin/marketplace.json     marketplace entry for the plugin
@@ -157,7 +163,11 @@ How it stays both portable and local-only:
   port is published **only to the host's loopback** (`127.0.0.1:8787:8787`), so
   the bridge is never exposed to your network.
 - The host's `~/.claude` is mounted into the container, so the daemon and the
-  host-side plugin hooks share the same `telegram-pilot-state.json` on/off file.
+  host-side plugin hooks share the same `telegram-pilot-state.json` on/off file,
+  the `telegram-pilot-sessions.json` restart snapshot, and the session transcript
+  files. The hooks send host-absolute transcript paths; when the daemon runs in
+  Docker it remaps them onto its own home (`/root/.claude`) so the mounted files
+  resolve. This is what lets turn replies relay correctly from inside a container.
 
 The daemon and your piloted `claude` session must run on the **same machine**:
 the hooks POST to `127.0.0.1:8787` and read that shared state file. Manage the
@@ -171,14 +181,19 @@ From the project you want Claude to work on:
 # or point it at a directory:
 /path/to/claude-pilot/bin/start-session.sh /home/you/projects/my-app
 ```
-The launcher `cd`s into the working dir and runs:
+The launcher sets `PILOT_AUTOSTART=1` (so this session begins under remote
+control), `cd`s into the working dir, and runs `claude` with a bootstrap prompt
+that forces the first turn:
 ```bash
-claude --plugin-dir <plugin> --dangerously-skip-permissions "<bootstrap prompt>"
+PILOT_AUTOSTART=1 claude "<bootstrap prompt>"
 ```
-`--plugin-dir` is the simplest way to load the local plugin for that session.
-Your phone should get a "session is live" message within a second or two.
+It does **not** pass `--dangerously-skip-permissions`: the `PreToolUse` hook
+routes every permission request to Telegram for approval instead. The
+`telegram-pilot` plugin is expected to be installed at user scope (via the
+marketplace), so no `--plugin-dir` is needed. Your phone should get a
+"session is live" message within a second or two.
 
-> **Prefer not to use `--plugin-dir`?** Copy the hooks from
+> **Not using the installed plugin?** Copy the hooks from
 > `settings.fallback.example.json` into the project's `.claude/settings.json`,
 > replace `ABSOLUTE_PLUGIN_PATH` with the real absolute path to
 > `claude-pilot/plugin/telegram-pilot`, then start `claude` normally.
@@ -213,7 +228,7 @@ From your private chat with the bot:
 | You send   | Effect                                                                      |
 |------------|-----------------------------------------------------------------------------|
 | any text   | Becomes Claude's next instruction; the session continues with it. While a question is awaiting your reply, the text is that question's answer instead. |
-| `/begin`   | Start remote control. Takes effect at Claude's next turn (alias: `/resume`). |
+| `/begin`   | Start remote control (alias: `/resume`). Arms control and binds the most recent session; the next session to take a turn is adopted. Run `/start-remote` at the desk to engage an already-running session now. |
 | `/stop`    | Stop remote control: questions and permissions go back to the desk, and the session stops at the next turn. |
 | `/done`    | Let the session finish and stop at the next turn boundary.                  |
 | `/now <instruction>` | Interrupt the running turn and redirect Claude to this now, instead of queueing it. Takes effect at Claude's next tool call (the `PreToolUse` checkpoint), or at the turn boundary if the turn runs no more tools. A queued instruction can also be promoted to an interrupt with its "⏸ Run now" button. |
@@ -285,7 +300,10 @@ Set in `.env` (loaded via `dotenv`):
 | `PILOT_PORT`         | no       | `8787`    | Localhost bridge port. If you change it, also export `PILOT_PORT` in the shell that launches Claude so the hooks reach the right port (the launcher does this for you). |
 | `PILOT_BIND`         | no       | `127.0.0.1` | Address the bridge binds to. Leave as loopback for native runs. Docker sets this to `0.0.0.0` so the published (loopback-only) port can reach it. |
 | `PILOT_POLL_MS`      | no       | `570000`  | How long the daemon parks a turn waiting for you (ms). Must stay safely under the 600s Stop-hook timeout so the daemon always answers first. |
+| `PILOT_PERM_POLL_MS` | no       | `595000`  | How long a permission / question prompt waits for your tap before timing out (ms). Stays under the 600s `PreToolUse` hook timeout; on timeout a permission is denied. |
 | `PILOT_RELAY_TOOLS`  | no       | `false`   | Initial state of the live progress feed (each tool relayed to Telegram, noisy). Toggle at runtime with `/verbose`; that choice is remembered. |
+| `PILOT_STATE_FILE`   | no       | `~/.claude/telegram-pilot-state.json` | Path to the shared on/off state file the hooks read. Must match what the hooks compute, so override only if the daemon runs under a different home. |
+| `PILOT_SESSIONS_FILE`| no       | `~/.claude/telegram-pilot-sessions.json` | Path to the daemon's restart snapshot (known sessions + engagement). Daemon-only. |
 
 The daemon exits immediately if `TELEGRAM_BOT_TOKEN` is missing or
 `ALLOWED_USER_ID` is not a valid integer.
@@ -297,7 +315,9 @@ All endpoints are `POST` and accept/return JSON.
 
 | Endpoint          | Called by            | Behavior                                                                                      |
 |-------------------|----------------------|-----------------------------------------------------------------------------------------------|
-| `/session-start`  | `session-start.js`   | Registers the active session (`session_id`, `cwd`) and sends the "session is live" Telegram message. Returns `{ ok: true }`. |
+| `/session-start`  | `session-start.js`   | Registers the active session (`session_id`, `cwd`), adopts it if armed, and sends the "session is live" Telegram message when it becomes the piloted one. Returns `{ ok: true }`. |
+| `/permission`     | `pre-tool.js`        | Sends an Approve / Deny / Allow-all prompt for a tool and waits for your tap. Auto-approves if the tool is on allow-all; denies-and-redirects if `/now` was sent. Returns `{ decision, reason }`. |
+| `/question`       | `pre-tool.js`        | Presents an `AskUserQuestion` (one button per option, or typed answer) and returns your answer, fed back to Claude. Returns `{ answer }` or `{ disengaged }`. |
 | `/tool`           | `post-tool.js`       | When the live feed (`/verbose`) is on, relays a one-line summary of the tool (e.g. `💻 npm test`, `📝 Edit src/app.js`) to Telegram. Returns `{ ok: true }`. |
 | `/turn-ended`     | `stop.js`            | Relays Claude's newest reply, then long-polls for your next instruction. Returns one of: `{ action: "continue", instruction }`, `{ action: "stop" }`, or `{ action: "wait" }`. |
 | `/control`        | `bin/pilot` (desk)   | Applies a desk command (`instruct`, `now`, `begin`, `stop`, `done`, `clear`, `status`, `ping`) and echoes it to Telegram. Returns `{ ok, message }`. |
@@ -336,8 +356,10 @@ resumes instead of forgetting every session.
 - **`Stop`** -> `stop.js` (timeout 600s): the heart of the loop. While control is
   on, it reports the finished turn, waits for your instruction, and decides whether
   Claude continues, idles, or stops. While off, Claude just stops normally.
-- **`PostToolUse`** (matcher `.*`) -> `post-tool.js`: forwards each tool name to the
-  daemon, which only relays it when `PILOT_RELAY_TOOLS=true`.
+- **`PostToolUse`** (matcher `.*`) -> `post-tool.js`: when the live feed is on
+  (`/verbose`, or `PILOT_RELAY_TOOLS=true` initially), forwards each tool and its
+  input to the daemon, which relays a one-line summary to Telegram. Otherwise it
+  does nothing.
 
 ## How continuation actually works
 
@@ -398,22 +420,28 @@ stdout, based on the daemon's `action`:
   once.
 - **Claude only.** Hooks are a Claude Code feature; other agents would need their
   own equivalent.
-- **Permissions.** The launcher uses `--dangerously-skip-permissions` so Claude
-  runs unattended. Claude shows a one-time "Bypass Permissions" acceptance on the
-  first launch in a directory; accept it once at the desk.
-- **Transcript parsing is best-effort.** The transcript schema varies slightly by
-  version, so `transcript.js` scans from the end for the last assistant message
-  and handles both string and array `content`. If a future format changes, the
-  relayed reply may be empty even though the loop still works.
+- **Permissions go to Telegram, not skipped.** The launcher does *not* pass
+  `--dangerously-skip-permissions`; while control is on, every tool permission is
+  routed to your phone as Approve / Deny (with an optional "Allow all &lt;Tool&gt;"
+  to stop being asked per call). Tapping Allow-all does run that tool unattended
+  from then on for the session, until `/manual` or `/stop`.
+- **Transcript parsing is best-effort.** The schema varies slightly by version,
+  so `transcript.js` scans from the end for the last assistant message and handles
+  both string and array `content`. If a turn ends with no assistant text, nothing
+  is relayed for it. When the daemon runs in Docker it remaps the host transcript
+  path onto its own home so the mounted file resolves.
 - **No automated test suite yet.** There is no `npm test`; behavior has been
   exercised manually. Contributions adding tests for the queue/long-poll state
   machine (`pilot.js`) and transcript parsing (`transcript.js`) are welcome.
 
 ## Security
 
-This gives a remote user an autonomous Claude Code agent on your machine with
-tools auto-approved. The only access gate is your Telegram user ID, and the
-bridge is local only - it binds to `127.0.0.1` natively, and under Docker it
+This gives a remote user an autonomous Claude Code agent on your machine. While
+control is on, tool permissions are routed to Telegram for Approve / Deny (you
+can opt into "Allow all &lt;Tool&gt;" per session, which then runs that tool
+unattended until `/manual` or `/stop`). The only access gate is your Telegram
+user ID, and the bridge is local only - it binds to `127.0.0.1` natively, and
+under Docker it
 binds `0.0.0.0` inside the container but publishes the port only to the host's
 loopback, so it is never exposed to the network either way. Keep your bot token
 secret, treat `.env` as a credential (it is gitignored), and run the daemon only
