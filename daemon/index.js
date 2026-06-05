@@ -87,6 +87,64 @@ function send(text) {
   for (let i = 0; i < text.length; i += MAX_MSG) deliver(text.slice(i, i + MAX_MSG));
 }
 
+// ---------- Markdown -> Telegram HTML ----------
+// Claude replies in GitHub-flavored markdown, which Telegram shows raw (literal
+// #, **, `, | tables). Telegram has no headers or tables, so we approximate:
+// headers and **bold** become <b>, *italic* becomes <i>, `code`/fenced blocks
+// and tables become <code>/<pre> monospace. Only &,<,> are escaped, and known
+// tags are injected, so output is valid Telegram HTML. deliverRich falls back to
+// plain text if Telegram ever rejects it, so formatting can never drop a message.
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function mdToTelegramHtml(md) {
+  const ph = [];
+  const stash = (html) => { ph.push(html); return '\uE000' + (ph.length - 1) + '\uE001'; };
+  let s = String(md);
+
+  // Fenced code blocks -> <pre>.
+  s = s.replace(/```[^\n`]*\n?([\s\S]*?)```/g, (m, code) =>
+    stash('<pre>' + escapeHtml(code.replace(/\n+$/, '')) + '</pre>'));
+
+  // Markdown tables (2+ consecutive pipe lines) -> aligned monospace <pre>,
+  // dropping the |---|---| separator row.
+  s = s.replace(/(?:^[^\n]*\|[^\n]*\n?){2,}/gm, (block) => {
+    const rows = block.replace(/\n$/, '').split('\n')
+      .filter((line) => !/^\s*\|?[\s:|-]+\|?\s*$/.test(line));
+    if (rows.length < 2) return block;
+    const text = rows
+      .map((r) => r.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map((c) => c.trim()).join('  |  '))
+      .join('\n');
+    return stash('<pre>' + escapeHtml(text) + '</pre>') + '\n';
+  });
+
+  // Inline code -> <code>.
+  s = s.replace(/`([^`\n]+)`/g, (m, code) => stash('<code>' + escapeHtml(code) + '</code>'));
+
+  // Escape the remaining plain text.
+  s = escapeHtml(s);
+
+  // Headers and bold/italic -> tags.
+  s = s.replace(/^\s{0,3}#{1,6}\s+(.+?)\s*$/gm, '<b>$1</b>');
+  s = s.replace(/\*\*([^\n*]+)\*\*/g, '<b>$1</b>');
+  s = s.replace(/(^|[\s(>])\*([^\n*]+)\*(?=[\s).,!?:;]|$)/g, '$1<i>$2</i>');
+
+  // Restore the stashed code/table HTML.
+  return s.replace(/\uE000(\d+)\uE001/g, (m, i) => ph[Number(i)]);
+}
+
+// Send a reply formatted as HTML; on a Telegram parse error fall back to plain
+// text so the message still arrives. Retries transient failures a couple times.
+function deliverRich(html, plain, opts, attempt) {
+  attempt = attempt || 0;
+  return bot.sendMessage(chatId, html, Object.assign({ parse_mode: 'HTML' }, opts || {}))
+    .catch(() => bot.sendMessage(chatId, plain, opts || {}).catch((e) => {
+      if (attempt < 2) setTimeout(() => deliverRich(html, plain, opts, attempt + 1), 500 * (attempt + 1));
+      else console.error('[telegram] reply send failed:', e.message);
+    }));
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -159,14 +217,17 @@ function quickReplyKeyboard() {
   return { inline_keyboard: rows };
 }
 
-// Relay a turn reply and attach the quick-reply buttons to the final chunk.
+// Relay a turn reply as Telegram HTML (with a plain-text fallback) and attach
+// the quick-reply buttons to the final chunk. Chunk on the raw text below the
+// 4096 limit, leaving headroom for tag/escape expansion.
+const REPLY_CHUNK = 3500;
 function sendReply(text) {
   const chunks = [];
-  for (let i = 0; i < text.length; i += MAX_MSG) chunks.push(text.slice(i, i + MAX_MSG));
+  for (let i = 0; i < text.length; i += REPLY_CHUNK) chunks.push(text.slice(i, i + REPLY_CHUNK));
   if (!chunks.length) chunks.push('');
   chunks.forEach((chunk, idx) => {
     const opts = idx === chunks.length - 1 ? { reply_markup: quickReplyKeyboard() } : {};
-    deliver(chunk, opts);
+    deliverRich(mdToTelegramHtml(chunk), chunk, opts);
   });
 }
 
