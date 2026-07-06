@@ -1,4 +1,4 @@
-# Bridge daemon for claude-pilot.
+# Bridge daemon for telepilot.
 # Runs the Telegram <-> Claude Code bridge that the plugin hooks POST to.
 FROM node:24-alpine
 

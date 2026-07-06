@@ -1,10 +1,13 @@
 {
-  "name": "claude-pilot",
+  "name": "telepilot",
   "version": "1.0.0",
   "description": "Drive a live Claude Code session from Telegram via lifecycle hooks (bridge daemon + plugin)",
   "main": "daemon/index.js",
+  "license": "MIT",
+  "author": "Soumyaranjan",
   "scripts": {
-    "start": "node daemon/index.js"
+    "start": "node daemon/index.js",
+    "test": "node --test"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

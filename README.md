@@ -1,4 +1,7 @@
-# Claude Pilot
+# Telepilot
+
+[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Drive a **live Claude Code session** from Telegram using Claude Code's own
 lifecycle **hooks** - no PTY, no tmux, no screen-scraping. You start a normal
@@ -46,7 +49,7 @@ next task, so the *same* session keeps going under your remote control.
    hook POSTs (localhost)           │
           │                         │
   ┌──────────────────────────────────────────┐
-  │  claude session + telegram-pilot plugin    │  the real CLI
+  │  claude session + telepilot plugin         │  the real CLI
   │   hooks: SessionStart PreToolUse Stop      │
   │          PostToolUse                       │
   └──────────────────────────────────────────┘
@@ -58,7 +61,7 @@ Two processes, talking over localhost:
   bot and a tiny HTTP server bound to `127.0.0.1`. The HTTP side is only ever
   called by the plugin's hooks on the same machine.
 - **The piloted Claude session** is an ordinary `claude` process with the
-  `telegram-pilot` plugin loaded. The plugin registers four lifecycle hooks
+  `telepilot` plugin loaded. The plugin registers four lifecycle hooks
   (`SessionStart`, `PreToolUse`, `Stop`, `PostToolUse`) that POST to the daemon
   at key moments.
 
@@ -93,13 +96,13 @@ chat - the daemon suppresses the `(idle)` reply so it never reaches Telegram.
 ## Repository layout
 
 ```
-claude-pilot/
+telepilot/
 ├── daemon/
 │   ├── index.js        Telegram bot + HTTP bridge + endpoint routing
 │   ├── config.js       env loading and validation (.env via dotenv)
 │   ├── pilot.js        instruction queue + long-poll state machine
 │   └── transcript.js   pulls Claude's latest reply from the JSONL transcript
-├── plugin/telegram-pilot/
+├── plugin/telepilot/
 │   ├── .claude-plugin/plugin.json   plugin manifest
 │   ├── hooks/hooks.json             registers SessionStart, PreToolUse, Stop, PostToolUse
 │   ├── commands/start-remote.md     /start-remote command (force a turn to engage)
@@ -132,7 +135,7 @@ claude-pilot/
 
 ### 1. Install and configure the daemon
 ```bash
-cd claude-pilot
+cd telepilot
 npm install
 cp .env.example .env      # then fill in TELEGRAM_BOT_TOKEN and ALLOWED_USER_ID
 ```
@@ -163,8 +166,8 @@ How it stays both portable and local-only:
   port is published **only to the host's loopback** (`127.0.0.1:8787:8787`), so
   the bridge is never exposed to your network.
 - The host's `~/.claude` is mounted into the container, so the daemon and the
-  host-side plugin hooks share the same `telegram-pilot-state.json` on/off file,
-  the `telegram-pilot-sessions.json` restart snapshot, and the session transcript
+  host-side plugin hooks share the same `telepilot-state.json` on/off file,
+  the `telepilot-sessions.json` restart snapshot, and the session transcript
   files. The hooks send host-absolute transcript paths; when the daemon runs in
   Docker it remaps them onto its own home (`/root/.claude`) so the mounted files
   resolve. This is what lets turn replies relay correctly from inside a container.
@@ -174,12 +177,31 @@ the hooks POST to `127.0.0.1:8787` and read that shared state file. Manage the
 container with `docker compose down`, `docker compose restart`, and rebuild after
 code changes with `docker compose up -d --build`.
 
-### 3. Launch a piloted Claude session
+### 3. Install the telepilot plugin
+The piloted session needs the `telepilot` plugin loaded so its lifecycle
+hooks fire. Install it once at user scope from this repo's marketplace. In any
+`claude` session, run:
+```
+/plugin marketplace add /path/to/telepilot
+/plugin install telepilot@telepilot
+```
+`/plugin marketplace add` points Claude Code at this repo's
+`.claude-plugin/marketplace.json`; `/plugin install` then loads the plugin for
+all your sessions (it stays dormant until you start remote control, so ordinary
+sessions are unaffected). You can confirm it's loaded with `/plugin`.
+
+> **Prefer not to install the plugin?** Skip this step and use the fallback
+> hooks instead: copy the hooks from `settings.fallback.example.json` into the
+> project's `.claude/settings.json`, replace `ABSOLUTE_PLUGIN_PATH` with the
+> real absolute path to `telepilot/plugin/telepilot`, then start
+> `claude` normally.
+
+### 4. Launch a piloted Claude session
 From the project you want Claude to work on:
 ```bash
-/path/to/claude-pilot/bin/start-session.sh
+/path/to/telepilot/bin/start-session.sh
 # or point it at a directory:
-/path/to/claude-pilot/bin/start-session.sh /home/you/projects/my-app
+/path/to/telepilot/bin/start-session.sh /home/you/projects/my-app
 ```
 The launcher sets `PILOT_AUTOSTART=1` (so this session begins under remote
 control), `cd`s into the working dir, and runs `claude` with a bootstrap prompt
@@ -188,17 +210,23 @@ that forces the first turn:
 PILOT_AUTOSTART=1 claude "<bootstrap prompt>"
 ```
 It does **not** pass `--dangerously-skip-permissions`: the `PreToolUse` hook
-routes every permission request to Telegram for approval instead. The
-`telegram-pilot` plugin is expected to be installed at user scope (via the
-marketplace), so no `--plugin-dir` is needed. Your phone should get a
-"session is live" message within a second or two.
-
-> **Not using the installed plugin?** Copy the hooks from
-> `settings.fallback.example.json` into the project's `.claude/settings.json`,
-> replace `ABSOLUTE_PLUGIN_PATH` with the real absolute path to
-> `claude-pilot/plugin/telegram-pilot`, then start `claude` normally.
+routes every permission request to Telegram for approval instead. Because the
+`telepilot` plugin was installed at user scope in step 3, no `--plugin-dir`
+is needed. Your phone should get a "session is live" message within a second or
+two.
 
 ## Starting and stopping remote control
+
+**Just want to get going?** The happy path is:
+
+1. Start the daemon at your desk: `npm start`.
+2. Launch a piloted session from your project: `/path/to/telepilot/bin/start-session.sh`.
+3. Watch for the "session is live" message on Telegram, then send an instruction.
+4. Send `/done` when you're finished to let the session stop cleanly.
+
+That's it - the rest of this section covers adopting a session you *didn't*
+launch piloted (for example one already open at the desk), which is only needed
+in that case.
 
 **Remote control is off by default and never engages on its own.** Ordinary
 `claude` sessions run exactly as normal - the plugin hooks stay dormant (they
@@ -302,8 +330,8 @@ Set in `.env` (loaded via `dotenv`):
 | `PILOT_POLL_MS`      | no       | `570000`  | How long the daemon parks a turn waiting for you (ms). Must stay safely under the 600s Stop-hook timeout so the daemon always answers first. |
 | `PILOT_PERM_POLL_MS` | no       | `595000`  | How long a permission / question prompt waits for your tap before timing out (ms). Stays under the 600s `PreToolUse` hook timeout; on timeout a permission is denied. |
 | `PILOT_RELAY_TOOLS`  | no       | `false`   | Initial state of the live progress feed (each tool relayed to Telegram, noisy). Toggle at runtime with `/verbose`; that choice is remembered. |
-| `PILOT_STATE_FILE`   | no       | `~/.claude/telegram-pilot-state.json` | Path to the shared on/off state file the hooks read. Must match what the hooks compute, so override only if the daemon runs under a different home. |
-| `PILOT_SESSIONS_FILE`| no       | `~/.claude/telegram-pilot-sessions.json` | Path to the daemon's restart snapshot (known sessions + engagement). Daemon-only. |
+| `PILOT_STATE_FILE`   | no       | `~/.claude/telepilot-state.json` | Path to the shared on/off state file the hooks read. Must match what the hooks compute, so override only if the daemon runs under a different home. |
+| `PILOT_SESSIONS_FILE`| no       | `~/.claude/telepilot-sessions.json` | Path to the daemon's restart snapshot (known sessions + engagement). Daemon-only. |
 
 The daemon exits immediately if `TELEGRAM_BOT_TOKEN` is missing or
 `ALLOWED_USER_ID` is not a valid integer.
@@ -324,13 +352,13 @@ All endpoints are `POST` and accept/return JSON.
 
 ## The hooks
 
-The plugin registers four hooks in `plugin/telegram-pilot/hooks/hooks.json`.
+The plugin registers four hooks in `plugin/telepilot/hooks/hooks.json`.
 Each hook reads the event payload from stdin and POSTs to the daemon. All are
 best-effort: if the daemon is unreachable they fail open so the session is never
 trapped.
 
 **Off by default, and scoped to one session.** Every hook first reads the shared
-state file (`~/.claude/telegram-pilot-state.json`), which records whether control
+state file (`~/.claude/telepilot-state.json`), which records whether control
 is `engaged`, the `sessionId` it is **bound** to, and whether it is `armed`. The
 `Stop` hook contacts the daemon when its session is the bound one *or* when control
 is `armed` (so an un-bound session can announce itself and be adopted); other hooks
@@ -344,7 +372,7 @@ or when you send `/begin`. `/begin` arms control and binds the most recently see
 session if one is known; while armed, the next session to take a turn is adopted,
 which is how an already-running session (or one running after a daemon restart) is
 picked up. The daemon also persists what it knows to
-`~/.claude/telegram-pilot-sessions.json` and reloads it on startup, so a restart
+`~/.claude/telepilot-sessions.json` and reloads it on startup, so a restart
 resumes instead of forgetting every session.
 
 - **`PreToolUse`** (matcher `.*`) -> `pre-tool.js` (timeout 600s): the question
@@ -400,7 +428,7 @@ stdout, based on the daemon's `action`:
 - **Repeated "daemon unreachable" permission prompts.** Remote control is on (the
   state file says engaged) but the daemon is down, so the gate falls back to a
   safe local `ask`. Either start the daemon (`npm start`) or send `/stop` (or
-  delete `~/.claude/telegram-pilot-state.json`) to turn control off. With control
+  delete `~/.claude/telepilot-state.json`) to turn control off. With control
   off, the hooks are silent and never prompt.
 
 ## Caveats
@@ -430,9 +458,10 @@ stdout, based on the daemon's `action`:
   both string and array `content`. If a turn ends with no assistant text, nothing
   is relayed for it. When the daemon runs in Docker it remaps the host transcript
   path onto its own home so the mounted file resolves.
-- **No automated test suite yet.** There is no `npm test`; behavior has been
-  exercised manually. Contributions adding tests for the queue/long-poll state
-  machine (`pilot.js`) and transcript parsing (`transcript.js`) are welcome.
+- **Test coverage is partial.** `npm test` (Node's built-in runner) covers the
+  queue/long-poll state machine (`pilot.js`) and transcript parsing
+  (`transcript.js`). The Telegram bot and HTTP bridge in `index.js` are still
+  exercised manually; contributions extending coverage there are welcome.
 
 ## Security
 
@@ -446,3 +475,18 @@ binds `0.0.0.0` inside the container but publishes the port only to the host's
 loopback, so it is never exposed to the network either way. Keep your bot token
 secret, treat `.env` as a credential (it is gitignored), and run the daemon only
 on a trusted host.
+
+For the full threat model and how to report a vulnerability, see
+[SECURITY.md](SECURITY.md). **Please report security issues privately, not as
+public GitHub issues.**
+
+## Contributing
+
+Contributions are welcome - bug reports, docs, tests, and features. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for local setup, how to run the tests
+(`npm test`), and the pull-request checklist. By participating you agree to the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
+## License
+
+Released under the [MIT License](LICENSE).

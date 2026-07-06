@@ -11,7 +11,7 @@ const PORT = process.env.PILOT_PORT || 8787;
 // processes) so the daemon and the hooks always agree. Override with
 // PILOT_STATE_FILE if you run the daemon under a different user/home.
 const STATE_FILE = process.env.PILOT_STATE_FILE ||
-  path.join(os.homedir(), '.claude', 'telegram-pilot-state.json');
+  path.join(os.homedir(), '.claude', 'telepilot-state.json');
 
 // Read the shared state file: { engaged, sessionId }. Returns {} when missing
 // or unreadable, so the hooks stay dormant by default.

@@ -19,7 +19,7 @@
 const { post, readStdin, shouldContactDaemon } = require('./lib');
 
 const HEARTBEAT =
-  '[telegram-pilot] No new instruction has arrived yet. Do NOT use any tools ' +
+  '[telepilot] No new instruction has arrived yet. Do NOT use any tools ' +
   'or take any action. Reply with exactly: (idle)';
 
 function continueWith(instruction) {
