@@ -1,7 +1,7 @@
 services:
   daemon:
     build: .
-    container_name: claude-pilot-daemon
+    container_name: telepilot-daemon
     restart: unless-stopped
     env_file:
       - .env

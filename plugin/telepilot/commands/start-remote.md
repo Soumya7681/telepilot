@@ -1,8 +1,8 @@
 ---
-description: Kick off the telegram-pilot remote-control loop for an already-running session (forces a turn so the Stop hook engages)
+description: Kick off the telepilot remote-control loop for an already-running session (forces a turn so the Stop hook engages)
 ---
 
-You are being handed off to remote control via the telegram-pilot plugin. This
+You are being handed off to remote control via the telepilot plugin. This
 message forces a turn so the Stop-hook loop can engage.
 
 Remote control only takes effect if it has been started from Telegram with

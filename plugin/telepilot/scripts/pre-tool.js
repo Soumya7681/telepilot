@@ -40,7 +40,7 @@ async function handleQuestion(payload) {
     const input = payload.tool_input || {};
     result = await post('/question', { questions: input.questions, cwd: payload.cwd, session_id: payload.session_id }, 595000);
   } catch (e) {
-    emit('ask', `telegram-pilot daemon unreachable: ${e.message}`);
+    emit('ask', `telepilot daemon unreachable: ${e.message}`);
     return;
   }
   if (result.disengaged) {
@@ -65,7 +65,7 @@ async function handlePermission(payload) {
     }, 595000);
   } catch (e) {
     // Daemon down: defer to Claude's own permission flow rather than guess.
-    emit('ask', `telegram-pilot daemon unreachable: ${e.message}`);
+    emit('ask', `telepilot daemon unreachable: ${e.message}`);
     return;
   }
 

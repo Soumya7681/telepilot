@@ -260,7 +260,7 @@ bot.on('message', (msg) => {
 
   if (cmd === '/start' || cmd === '/help') {
     return void send(
-      'Claude Pilot\n\n' +
+      'Telepilot\n\n' +
       'Remote control is OFF until you start it - ordinary sessions are never ' +
       'piloted automatically.\n\n' +
       '/begin  - start remote control (takes effect at Claude\'s next turn; on an\n' +
@@ -457,7 +457,7 @@ function toolSummary(tool, input) {
 // pick up the new instruction. Worded firmly so Claude abandons the in-flight
 // plan rather than retrying the denied tool.
 function interruptReason(text) {
-  return '[telegram-pilot] The user interrupted from Telegram. Stop the current ' +
+  return '[telepilot] The user interrupted from Telegram. Stop the current ' +
     'task now: do NOT run this tool or continue the previous work. New instruction:\n' +
     text + '\n\nBriefly acknowledge, then work on this instead.';
 }
@@ -808,7 +808,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(config.port, config.bindHost, () => {
-  console.log('🚀 Claude Pilot daemon running');
+  console.log('🚀 Telepilot daemon running');
   console.log(`🔒 Restricted to User ID: ${config.allowedUserId}`);
   console.log(`🌉 Bridge listening on http://${config.bindHost}:${config.port}`);
   console.log(`⏱️  Long-poll: ${Math.round(config.pollMs / 1000)}s  |  relay tools: ${config.relayTools}`);
@@ -817,7 +817,7 @@ server.listen(config.port, config.bindHost, () => {
   const where = pilot.engaged && pilot.session
     ? ` Still bound to ${String(pilot.boundSessionId).slice(0, 8)}… (${pilot.session.cwd || 'unknown dir'}).`
     : (pilot.armNext ? ' Armed - the next session to take a turn will be piloted.' : '');
-  send(`🟢 Claude Pilot daemon online.${where}`);
+  send(`🟢 Telepilot daemon online.${where}`);
 });
 
 function shutdown() {

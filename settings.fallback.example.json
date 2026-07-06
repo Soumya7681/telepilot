@@ -1,5 +1,5 @@
 {
-  "_comment": "Fallback if you do not want to use the plugin system. Copy these hooks into your project's .claude/settings.json and replace ABSOLUTE_PLUGIN_PATH with the real absolute path to claude-pilot/plugin/telegram-pilot. Then start Claude normally (no --plugin-dir needed).",
+  "_comment": "Fallback if you do not want to use the plugin system. Copy these hooks into your project's .claude/settings.json and replace ABSOLUTE_PLUGIN_PATH with the real absolute path to telepilot/plugin/telepilot. Then start Claude normally (no --plugin-dir needed).",
   "hooks": {
     "SessionStart": [
       {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * pilot - desk co-pilot CLI for the telegram-pilot daemon.
+ * pilot - desk co-pilot CLI for the telepilot daemon.
  *
  * Drives the same live session as Telegram over the local bridge, so you can
  * control from the keyboard while a phone is also connected. Every action is

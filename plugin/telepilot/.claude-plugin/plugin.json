@@ -1,6 +1,7 @@
 {
-  "name": "telegram-pilot",
+  "name": "telepilot",
   "version": "1.0.0",
   "description": "Drive a live Claude Code session from Telegram via lifecycle hooks.",
-  "author": { "name": "Soumyaranjan" }
+  "author": { "name": "Soumyaranjan" },
+  "license": "MIT"
 }
