@@ -1,0 +1,7 @@
+{
+  "name": "geminipilot",
+  "version": "1.0.0",
+  "description": "Drive a live Gemini CLI session from Telegram via lifecycle hooks.",
+  "author": { "name": "Soumyaranjan" },
+  "license": "MIT"
+}

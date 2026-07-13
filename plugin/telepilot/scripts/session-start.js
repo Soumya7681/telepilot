@@ -11,6 +11,7 @@ const { post, readStdin } = require('./lib');
   // remote control. Ordinary sessions leave it unset and stay off until you
   // send /begin from Telegram.
   payload.autostart = process.env.PILOT_AUTOSTART === '1';
+  payload.cli = 'claude';
   try {
     await post('/session-start', payload, 5000);
   } catch (_) {

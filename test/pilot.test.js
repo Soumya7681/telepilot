@@ -25,15 +25,57 @@ test('autostart session binds remote control; ordinary session does not', () => 
 
 test('engage() arms when no session is known, binds newest when one exists', () => {
   const p = new Pilot();
-  assert.deepEqual(p.engage(), { armed: true });
+  assert.deepEqual(p.engage(), { armed: true, cli: null });
   assert.equal(p.armNext, true);
 
   const p2 = new Pilot();
   p2.registerSession({ session_id: 'old', cwd: '/o' });
   p2.registerSession({ session_id: 'new', cwd: '/n' });
-  assert.deepEqual(p2.engage(), { armed: false });
+  assert.deepEqual(p2.engage(), { armed: false, cli: 'claude' });
   assert.equal(p2.boundSessionId, 'new');
   assert.equal(p2.armNext, true); // stays armed so a different live session can re-adopt
+});
+
+test('engage(cliType) binds only a session of the chosen CLI', () => {
+  // A Claude and a Gemini session are both known; picking gemini must not
+  // grab the (newer) claude one.
+  const p = new Pilot();
+  p.registerSession({ session_id: 'c', cwd: '/c', cli: 'claude' });
+  p.registerSession({ session_id: 'g', cwd: '/g', cli: 'gemini' });
+  const r = p.engage('gemini');
+  assert.equal(r.armed, false);
+  assert.equal(r.cli, 'gemini');
+  assert.equal(p.boundSessionId, 'g');
+  assert.equal(p.session.cli, 'gemini');
+});
+
+test('engage(cliType) arms when no matching CLI is known', () => {
+  const p = new Pilot();
+  p.registerSession({ session_id: 'c', cwd: '/c', cli: 'claude' });
+  const r = p.engage('gemini');
+  assert.deepEqual(r, { armed: true, cli: 'gemini' });
+  assert.equal(p.boundSessionId, null);
+  assert.equal(p.armCliType, 'gemini');
+  // A claude turn must not satisfy a gemini arm.
+  assert.equal(p.cliMatches('claude'), false);
+  assert.equal(p.cliMatches('gemini'), true);
+});
+
+test('armed gemini adopts a gemini registerSession, ignores claude', () => {
+  const p = new Pilot();
+  p.engage('gemini'); // armed, no session yet
+  const claude = p.registerSession({ session_id: 'c', cwd: '/c', cli: 'claude' });
+  assert.equal(claude.bound, false);
+  assert.equal(p.engaged, false);
+  const gem = p.registerSession({ session_id: 'g', cwd: '/g', cli: 'gemini' });
+  assert.equal(gem.bound, true);
+  assert.equal(p.boundSessionId, 'g');
+});
+
+test('untagged session defaults to claude', () => {
+  const p = new Pilot();
+  p.registerSession({ session_id: 'x', cwd: '/x' });
+  assert.equal(p.knownSessions.get('x').cli, 'claude');
 });
 
 test('pushInstruction dispatches to a parked waiter, otherwise queues', async () => {

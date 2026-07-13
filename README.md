@@ -215,6 +215,23 @@ routes every permission request to Telegram for approval instead. Because the
 is needed. Your phone should get a "session is live" message within a second or
 two.
 
+## Gemini CLI Support
+
+Telepilot also supports driving the **Gemini CLI** alongside Claude Code! The single daemon and Telegram commands drive both CLIs seamlessly.
+
+To use Telepilot with the Gemini CLI:
+1. Ensure the daemon is running (`npm start` or Docker).
+2. Install the `geminipilot` extension for the Gemini CLI by pointing it to the extension directory:
+   ```bash
+   # Install the extension into your Gemini CLI (adjust absolute path as needed)
+   gemini extension install /path/to/telepilot/plugin/geminipilot
+   ```
+3. Start a Gemini CLI session normally. When you send `/begin` from Telegram, tap **🔵 Gemini CLI** in the picker and Telepilot adopts the next Gemini turn - drive it exactly like Claude Code!
+
+Because a single daemon can see both a Claude Code and a Gemini CLI session at once, `/begin` always asks **which CLI to control** (🟣 Claude Code / 🔵 Gemini CLI). Adoption is scoped to the type you pick, so a Claude turn never grabs an arm meant for Gemini (or vice versa). `/status` shows the bound session's CLI.
+
+*(Note: `AskUserQuestion` relay is currently a Claude-only feature and is out of scope for Gemini).*
+
 ## Starting and stopping remote control
 
 **Just want to get going?** The happy path is:

@@ -6,6 +6,13 @@
  * parks the request (long-poll) until you send one from Telegram or until the
  * poll times out. Resolving the wait is how we "drive" the live session.
  */
+// Normalize a session's CLI tag to a known type. Untagged sessions (older
+// telepilot installs that don't send a `cli` field) default to 'claude' for
+// back-compat.
+function normCli(cli) {
+  return cli === 'gemini' ? 'gemini' : 'claude';
+}
+
 class Pilot {
   constructor() {
     this.queue = [];            // instructions you've sent, not yet consumed
@@ -28,6 +35,12 @@ class Pilot {
     // every other Claude CLI (same plugin, same daemon) stays dormant.
     this.boundSessionId = null;
     this.armNext = false;       // /begin sent with no session yet: bind the next
+    // Which CLI the arm/bind targets: 'claude' | 'gemini' | null (any). A single
+    // daemon can see both a Claude Code and a Gemini CLI session at once, so we
+    // scope adoption to one CLI type - otherwise whichever happened to take the
+    // next turn would be grabbed at random. null keeps the old "any" behavior
+    // (used by the desk `bin/pilot begin`, which doesn't pick a type).
+    this.armCliType = null;
     // Live progress feed: when on, each tool the bound session runs is relayed
     // to Telegram as a one-line summary. Toggled with /verbose, persisted.
     this.verbose = false;
@@ -48,15 +61,25 @@ class Pilot {
   registerSession(info) {
     const id = info && info.session_id;
     if (!id) return { bound: false };
+    const cli = normCli(info && info.cli);
     // Re-insert so iteration order tracks recency (newest last).
     this.knownSessions.delete(id);
-    this.knownSessions.set(id, { id, cwd: info.cwd });
-    if (info.autostart || this.armNext) {
+    this.knownSessions.set(id, { id, cwd: info.cwd, cli });
+    // Autostart always binds (the launcher targeted this session explicitly).
+    // A pre-armed /begin only adopts a session whose CLI matches the pick.
+    if (info.autostart || (this.armNext && this.cliMatches(cli))) {
       this.armNext = false;
+      this.armCliType = null;
       this.bind(id, info.cwd);
       return { bound: true };
     }
     return { bound: false };
+  }
+
+  // Does this session's CLI type match what the current arm is scoped to?
+  // armCliType null means "any CLI" (desk begin, or back-compat).
+  cliMatches(cli) {
+    return !this.armCliType || this.armCliType === normCli(cli);
   }
 
   // Bind remote control to one session. All hooks gate on this id. Note: this
@@ -68,7 +91,12 @@ class Pilot {
     this.engaged = true;
     this.boundSessionId = sessionId;
     const known = this.knownSessions.get(sessionId);
-    this.session = { id: sessionId, cwd: cwd || (known && known.cwd), line: 0 };
+    this.session = {
+      id: sessionId,
+      cwd: cwd || (known && known.cwd),
+      cli: (known && known.cli) || 'claude',
+      line: 0
+    };
     this.stopRequested = false;
     this.autoApproveTools.clear(); // a new session starts asking again
   }
@@ -77,11 +105,15 @@ class Pilot {
   // an armed-but-unbound session so the daemon always knows the live sessions -
   // this is what lets an already-running session be adopted, and what survives a
   // daemon restart together with snapshot()/restore().
-  touchSession(id, cwd) {
+  touchSession(id, cwd, cli) {
     if (!id) return;
     const prev = this.knownSessions.get(id);
     this.knownSessions.delete(id);
-    this.knownSessions.set(id, { id, cwd: cwd || (prev && prev.cwd) });
+    this.knownSessions.set(id, {
+      id,
+      cwd: cwd || (prev && prev.cwd),
+      cli: normCli(cli || (prev && prev.cli))
+    });
   }
 
   // Is this session the one remote control is bound to?
@@ -95,6 +127,7 @@ class Pilot {
     this.engaged = false;
     this.boundSessionId = null;
     this.armNext = false;
+    this.armCliType = null;
     this.interrupt = null;
     this.autoApproveTools.clear();
     // Free any parked turn-ended long-poll so Claude stops promptly.
@@ -115,17 +148,27 @@ class Pilot {
   // single-session case engages without /start-remote; keeping armNext set lets
   // a different live session still take over by producing the next turn.
   // Returns { armed: true } when only waiting, { armed: false } when also bound.
-  engage() {
+  // cliType scopes adoption to one CLI ('claude' | 'gemini'); null means any
+  // (the desk `bin/pilot begin` path). Only a session of the chosen type is
+  // bound immediately or adopted later - so a Claude and a Gemini session can
+  // both be live and you still control exactly the one you picked.
+  engage(cliType) {
     if (this.engaged && this.boundSessionId) return { armed: false, already: true };
-    let last = null;
-    for (const s of this.knownSessions.values()) last = s; // newest
+    const want = cliType ? normCli(cliType) : null;
     this.armNext = true;
+    this.armCliType = want;
+    // Bind the most recent session matching the chosen CLI (newest wins).
+    let last = null;
+    for (const s of this.knownSessions.values()) {
+      if (!want || s.cli === want) last = s;
+    }
     if (last) {
       this.bind(last.id, last.cwd);
-      this.armNext = true; // bind() leaves armNext alone; keep armed for re-adopt
-      return { armed: false };
+      this.armNext = true;       // bind() leaves armNext alone; keep armed for re-adopt
+      this.armCliType = want;    // and keep the scope so re-adopt stays on this CLI
+      return { armed: false, cli: last.cli };
     }
-    return { armed: true };
+    return { armed: true, cli: want };
   }
 
   // Serialize the daemon's durable state so a restart can resume instead of
@@ -135,6 +178,7 @@ class Pilot {
       engaged: this.engaged,
       boundSessionId: this.boundSessionId,
       armNext: this.armNext,
+      armCliType: this.armCliType,
       verbose: this.verbose,
       knownSessions: Array.from(this.knownSessions.values())
     };
@@ -147,16 +191,17 @@ class Pilot {
     if (!s || typeof s !== 'object') return;
     if (Array.isArray(s.knownSessions)) {
       for (const k of s.knownSessions) {
-        if (k && k.id) this.knownSessions.set(k.id, { id: k.id, cwd: k.cwd });
+        if (k && k.id) this.knownSessions.set(k.id, { id: k.id, cwd: k.cwd, cli: normCli(k.cli) });
       }
     }
     this.engaged = !!s.engaged;
     this.boundSessionId = s.boundSessionId || null;
     this.armNext = !!s.armNext;
+    this.armCliType = s.armCliType === 'gemini' || s.armCliType === 'claude' ? s.armCliType : null;
     if (typeof s.verbose === 'boolean') this.verbose = s.verbose;
     if (this.engaged && this.boundSessionId) {
       const known = this.knownSessions.get(this.boundSessionId);
-      this.session = { id: this.boundSessionId, cwd: known && known.cwd, line: 0 };
+      this.session = { id: this.boundSessionId, cwd: known && known.cwd, cli: (known && known.cli) || 'claude', line: 0 };
     }
   }
 

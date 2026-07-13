@@ -1,0 +1,48 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${EXTENSION_DIR}/scripts/session-start.js\""
+          }
+        ]
+      }
+    ],
+    "BeforeTool": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${EXTENSION_DIR}/scripts/pre-tool.js\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${EXTENSION_DIR}/scripts/post-tool.js\""
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${EXTENSION_DIR}/scripts/stop.js\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}

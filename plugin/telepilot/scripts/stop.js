@@ -39,6 +39,7 @@ function continueWith(instruction) {
   // session can be adopted at this turn boundary). Any other Claude CLI session
   // stays silent and stops normally - the loop never engages on it.
   const payload = await readStdin();
+  payload.cli = 'claude';
   if (!shouldContactDaemon(payload.session_id)) process.exit(0);
 
   let result;

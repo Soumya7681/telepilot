@@ -190,6 +190,30 @@ function controlStatusText() {
     `last turn: ${last}\nverbose: ${pilot.verbose ? 'on' : 'off'}`;
 }
 
+// Nice label for a CLI type, used in the picker acks and status lines.
+function cliLabel(cli) {
+  return cli === 'gemini' ? 'Gemini CLI' : 'Claude Code';
+}
+
+// Start remote control scoped to one CLI type (from the /begin picker buttons).
+// Arms adoption for that CLI and binds the most-recent matching session if one
+// is already known; returns a human message describing what happened.
+function beginCli(cliType) {
+  const { armed, already, cli } = pilot.engage(cliType);
+  syncState();
+  const label = cliLabel(cliType);
+  if (already) {
+    return `🟢 Remote control is already on for this session${pilot.session && pilot.session.cwd ? ` (${pilot.session.cwd})` : ''}.`;
+  }
+  if (armed) {
+    return `🟢 Armed for ${label}. The next ${label} session to take a turn will be piloted. ` +
+      'For a session already running at the desk, run /start-remote there to hand it over now.';
+  }
+  return `🟢 Remote control started for a ${cliLabel(cli)} session${pilot.session && pilot.session.cwd ? ` (${pilot.session.cwd})` : ''}. ` +
+    'It engages at its next turn. If that picked the wrong one, run /start-remote ' +
+    'in the session you want and it will be adopted instead.';
+}
+
 // ---------- Quick-reply shortcuts ----------
 // Tappable common instructions attached to every turn reply, so you can drive
 // the session from your phone without typing. `stop` maps to /done; the rest
@@ -263,8 +287,9 @@ bot.on('message', (msg) => {
       'Telepilot\n\n' +
       'Remote control is OFF until you start it - ordinary sessions are never ' +
       'piloted automatically.\n\n' +
-      '/begin  - start remote control (takes effect at Claude\'s next turn; on an\n' +
-      '          idle session, run /start-remote at the desk to kick it off)\n' +
+      '/begin  - start remote control; pick Claude Code or Gemini CLI, then it\n' +
+      '          takes effect at that session\'s next turn (on an idle session,\n' +
+      '          run /start-remote at the desk to kick it off)\n' +
       '/stop   - stop remote control (questions/permissions go back to the desk,\n' +
       '          and the session stops at the next turn)\n' +
       '/done   - let the session finish and stop\n' +
@@ -323,7 +348,7 @@ bot.on('message', (msg) => {
       : '';
     return void send(
       pilot.engaged && s
-        ? `${head}\nbound session: ${String(s.id).slice(0, 8)}…\ncwd: ${s.cwd}\n` +
+        ? `${head} (${cliLabel(s.cli)})\nbound session: ${String(s.id).slice(0, 8)}…\ncwd: ${s.cwd}\n` +
           `known sessions: ${known}\nqueued instructions: ${pilot.pendingCount()}` + lastLine + autoLine +
           (pilot.pendingQuestion ? '\n❓ A question is awaiting your reply.' : '')
         : `${head}\nknown sessions: ${known}` + lastLine +
@@ -332,20 +357,22 @@ bot.on('message', (msg) => {
   }
 
   if (cmd === '/begin' || cmd === '/resume') {
-    const { armed, already } = pilot.engage();
-    syncState();
-    return void send(
-      already
-        ? `🟢 Remote control is already on for this session${pilot.session && pilot.session.cwd ? ` (${pilot.session.cwd})` : ''}.`
-        : armed
-        ? '🟢 Remote control armed. The next session to take a turn will be piloted. ' +
-          'For a session already running at the desk, run /start-remote there to ' +
-          'hand it over now.'
-        : `🟢 Remote control started for this session${pilot.session && pilot.session.cwd ? ` (${pilot.session.cwd})` : ''}. ` +
-          'It engages at Claude\'s next turn. If that session is idle (or this ' +
-          'picked the wrong one), run /start-remote in the session you want and it ' +
-          'will be adopted instead.'
-    );
+    if (pilot.engaged && pilot.boundSessionId) {
+      return void send(
+        `🟢 Remote control is already on for this session${pilot.session && pilot.session.cwd ? ` (${pilot.session.cwd})` : ''}.`
+      );
+    }
+    // A single daemon may see both a Claude Code and a Gemini CLI session, so
+    // ask which CLI to drive rather than grabbing whichever takes the next turn
+    // at random. The tap resolves to beginCli() via a begin:<type> callback.
+    return void deliver('🎛 Which CLI do you want to control?', {
+      reply_markup: {
+        inline_keyboard: [[
+          { text: '🟣 Claude Code', callback_data: 'begin:claude' },
+          { text: '🔵 Gemini CLI', callback_data: 'begin:gemini' }
+        ]]
+      }
+    });
   }
 
   if (cmd === '/stop') {
@@ -511,6 +538,21 @@ bot.on('callback_query', (q) => {
     return void bot.answerCallbackQuery(q.id, { text: '⛔ Unauthorized' }).catch(() => {});
   }
 
+  // CLI picker from /begin: begin:<claude|gemini>.
+  const bm = /^begin:(claude|gemini)$/.exec(q.data || '');
+  if (bm) {
+    const message = beginCli(bm[1]);
+    bot.answerCallbackQuery(q.id, { text: `Picked ${cliLabel(bm[1])}` }).catch(() => {});
+    if (q.message) {
+      bot.editMessageReplyMarkup({ inline_keyboard: [] }, {
+        chat_id: q.message.chat.id,
+        message_id: q.message.message_id
+      }).catch(() => {});
+    }
+    send(message);
+    return;
+  }
+
   // Promote a queued instruction to an interrupt: now:<id>.
   const nowm = /^now:(\d+)$/.exec(q.data || '');
   if (nowm) {
@@ -644,7 +686,7 @@ const server = http.createServer(async (req, res) => {
     console.log(`[pilot] session registered: ${body.session_id} (${body.cwd}) bound=${bound}`);
     // Only ping Telegram when this session actually became the piloted one.
     if (bound) {
-      send(`🟢 Piloted Claude session is live (${body.cwd || 'unknown dir'}).\nSend an instruction to begin.`);
+      send(`🟢 Piloted ${cliLabel(body.cli)} session is live (${body.cwd || 'unknown dir'}).\nSend an instruction to begin.`);
     }
     return reply(res, { ok: true });
   }
@@ -749,15 +791,18 @@ const server = http.createServer(async (req, res) => {
     lastTurnAt = Date.now();
     // Always remember the session that just produced a turn - this keeps the
     // known-session map current and is what makes a daemon restart recoverable.
-    pilot.touchSession(body.session_id, body.cwd);
+    pilot.touchSession(body.session_id, body.cwd, body.cli);
 
     // Adopt an already-running session: if remote control is armed and not yet
     // bound to this one, bind it now. This is the path /start-remote relies on -
     // a session the daemon never saw at SessionStart (e.g. started before the
     // daemon, or after a restart) gets picked up at its next turn boundary.
-    if (pilot.armNext && pilot.boundSessionId !== body.session_id) {
+    // Adoption is scoped to the CLI type you picked at /begin, so a Claude turn
+    // never grabs an arm meant for Gemini (or vice versa).
+    if (pilot.armNext && pilot.boundSessionId !== body.session_id && pilot.cliMatches(body.cli)) {
       pilot.bind(body.session_id, body.cwd);
-      send(`🟢 Adopted this session (${body.cwd || 'unknown dir'}). Remote control is on.`);
+      pilot.armCliType = null;
+      send(`🟢 Adopted this ${cliLabel(body.cli)} session (${body.cwd || 'unknown dir'}). Remote control is on.`);
     }
 
     // Only the bound session drives the loop; any other session stops normally.
@@ -772,19 +817,27 @@ const server = http.createServer(async (req, res) => {
     // A turn just finished, so stop the "working/typing" cue from the last one.
     stopWorking();
 
-    // 1. Relay what Claude just said (unless it was an idle heartbeat ack).
-    //    Wait for the transcript to settle, then take the newest reply. A dedup
+    // 1. Relay what Claude/Gemini just said (unless it was an idle heartbeat ack).
+    //    If reply_text is provided (Gemini), use it directly. Otherwise (Claude),
+    //    wait for the transcript to settle and take the newest reply. A dedup
     //    guard (lastRelayed) means we never re-send the same text or silently
-    //    drop one even when the cursor is uncertain (e.g. right after a restart).
-    if (pilot.session && body.transcript_path) {
-      const r = await readStableTranscript(body.transcript_path, pilot.session.line);
-      pilot.session.line = r.lineCount;
-      if (r.text && r.text !== pilot.lastRelayed) {
-        pilot.lastRelayed = r.text;
+    //    drop one even when the cursor is uncertain.
+    if (pilot.session) {
+      let replyText = null;
+      if (typeof body.reply_text === 'string' && body.reply_text.trim() !== '') {
+        replyText = body.reply_text;
+      } else if (body.transcript_path) {
+        const r = await readStableTranscript(body.transcript_path, pilot.session.line);
+        pilot.session.line = r.lineCount;
+        replyText = r.text;
+      }
+
+      if (replyText && replyText !== pilot.lastRelayed) {
+        pilot.lastRelayed = replyText;
         if (pilot.expectHeartbeatAck) {
           pilot.expectHeartbeatAck = false; // swallow the "(idle)" ack
         } else {
-          sendReply(`🤖 ${r.text}`);
+          sendReply(`🤖 ${replyText}`);
         }
       }
     }
